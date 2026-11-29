@@ -367,10 +367,7 @@ pub fn with_label(subscription: Subscription, label: String) -> Subscription {
 /// `telemetry` applications when they are not running. It waits for the
 /// janitor's answer with no deadline, so an attach that returns or panics
 /// has settled: no handler is installed later for it. It panics, leaving no
-/// handler, when the janitor exits before answering. When the native
-/// registry call raises, for example on its call timeout, the attach
-/// re-raises the exception and leaves no handler, so the same id can be
-/// attached again.
+/// handler, when the janitor exits before answering.
 pub fn attach(subscription: Subscription) -> Result(Attachment, AttachError) {
   let Subscription(id:, label:, install:) = subscription
   let raw_id = case id, label {

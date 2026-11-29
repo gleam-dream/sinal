@@ -15,8 +15,7 @@
     detach_native/1,
     suspend/1,
     await_attach_received/2,
-    resume/1,
-    queue_insert/4
+    resume/1
 ]).
 
 %% The pid of sinal's janitor, registered under the name `sinal_janitor`.
@@ -122,16 +121,3 @@ await_attach_received(Pid, Owner) ->
         error:badarg -> ok
     end,
     Result.
-
-%% Sends a sinal handler insert to telemetry's handler table server the way
-%% a `gen_server:call` that timed out leaves it: queued from the calling
-%% process, and answered to an alias that is no longer active, so the late
-%% reply is dropped.
-queue_insert(Id, EventName, Owner, Token) ->
-    Config = {sinal_owner, Owner, Token, fun(_, _, _) -> nil end},
-    Alias = erlang:alias(),
-    true = erlang:unalias(Alias),
-    telemetry_handler_table !
-        {'$gen_call', {self(), [alias | Alias]},
-            {insert, Id, [EventName], fun sinal_ffi:handle/4, Config}},
-    nil.

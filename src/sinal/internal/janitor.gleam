@@ -119,8 +119,8 @@ fn handle_message(
   message: Message,
 ) -> actor.Next(State, Message) {
   case message {
-    Attach(owner:, id:, token:, install:, reply:) -> {
-      let #(state, installation) = install_for(state, owner, id, token, install)
+    Attach(owner:, id:, token: _, install:, reply:) -> {
+      let #(state, installation) = install_for(state, owner, id, install)
       process.send(reply, installation)
       actor.continue(state)
     }
@@ -150,12 +150,11 @@ fn install_for(
   state: State,
   owner: Pid,
   id: Dynamic,
-  token: Token,
   install: fn() -> Result(Nil, Nil),
 ) -> #(State, Installation) {
   case capture(install) {
     Returned(Ok(Nil)) -> #(watch(state, owner), Installed)
-    Raised(exception) -> install_raised(state, owner, id, token, exception)
+    Raised(exception) -> #(state, InstallRaised(exception))
     Returned(Error(Nil)) ->
       case holder(id) {
         // The id is held by an owner that exited and whose `DOWN` is still
@@ -170,32 +169,13 @@ fn install_for(
               case capture(install) {
                 Returned(Ok(Nil)) -> #(watch(state, owner), Installed)
                 Returned(Error(Nil)) -> #(state, Refused)
-                Raised(exception) ->
-                  install_raised(state, owner, id, token, exception)
+                Raised(exception) -> #(state, InstallRaised(exception))
               }
             }
           }
         Error(Nil) -> #(state, Refused)
       }
   }
-}
-
-/// Settles an install that raised as not attached. The native registry
-/// call can raise after its insert was queued at telemetry's handler table
-/// server, as when the call times out. Detaching sends that same server a
-/// later message from this process, so it is applied after the insert, and
-/// the token removes this registration and no other. The owner is watched
-/// as well: should the insert still land afterwards, the owner's exit
-/// detaches it.
-fn install_raised(
-  state: State,
-  owner: Pid,
-  id: Dynamic,
-  token: Token,
-  exception: Exception,
-) -> #(State, Installation) {
-  let _ = detach_captured(id, token)
-  #(watch(state, owner), InstallRaised(exception))
 }
 
 /// Monitors `owner` unless it is already monitored. Monitoring an owner
@@ -211,9 +191,7 @@ fn watch(state: State, owner: Pid) -> State {
 /// Runs `install` in the janitor and, when it returns `Ok`, binds handler
 /// `id` to `owner`: the janitor detaches it when `owner` exits. `install`
 /// attaches the handler with `token` in its config and returns `Error(Nil)`
-/// when the id is taken. When it raises, the janitor detaches registration
-/// `token`, so the id is free for a retry, and the exception is re-raised
-/// here.
+/// when the id is taken; an exception it raises is re-raised here.
 ///
 /// Waits for the janitor's answer with no deadline: a request the janitor
 /// can still apply never outlives the caller's decision, so a failed attach
