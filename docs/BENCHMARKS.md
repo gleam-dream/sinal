@@ -33,14 +33,14 @@ Two runs on 2026-11-29 compare the subscriber table of [ADR 0020](adr/0020-own-s
 
 | Workload                                                |    `main` | Subscriber table |
 | ------------------------------------------------------- | --------: | ---------------: |
-| Emit to 1 typed subscriber, ns/op (workload 2)          |       232 |              303 |
-| Emit to 1 typed subscriber, ns/op (workload 7, K=1)     |       243 |              314 |
-| Emit to 10 typed subscribers, ns/op                     |     1,824 |            1,978 |
-| Emit to 100 typed subscribers, ns/op                    |    18,730 |           18,204 |
-| Emit to 10 subscribers, 10 concurrent emitters, emits/s | 3,212,416 |        2,880,128 |
-| Attach and detach one subscriber, ns per pair           |     8,211 |            1,352 |
+| Emit to 1 typed subscriber, ns/op (workload 2)          |       237 |              316 |
+| Emit to 1 typed subscriber, ns/op (workload 7, K=1)     |       242 |              321 |
+| Emit to 10 typed subscribers, ns/op                     |     1,885 |            2,057 |
+| Emit to 100 typed subscribers, ns/op                    |    18,533 |           17,444 |
+| Emit to 10 subscribers, 10 concurrent emitters, emits/s | 3,236,352 |        2,644,736 |
+| Attach and detach one subscriber, ns per pair           |     8,111 |            1,948 |
 
-One subscriber costs about 70 ns more per emit, the bridge's table lookup and liveness check; from 10 subscribers on the costs are within run-to-run variation, and concurrent throughput to 10 subscribers is about 10% lower. Attach and detach no longer call the janitor or telemetry's handler table server, and cost about one sixth. The raw native rows of workload 7 measure `telemetry:execute` with no-op native handlers and are the same on both. The environment was Gleam 1.19.2, Erlang/OTP 29, ERTS 17.1.1 and telemetry 1.4.2 on an Apple M4 with 10 BEAM schedulers under macOS; frequency and competing load were not recorded.
+One subscriber costs about 75 ns more per emit, the bridge's table lookup and liveness check; from 10 subscribers on the costs are within run-to-run variation, and concurrent throughput to 10 subscribers is about 15% lower. Attach and detach no longer call the janitor or telemetry's handler table server, and cost about a quarter; finding an existing bridge through the public `telemetry:list_handlers/1` scans the native handler table, so that cost grows with the number of native handlers on the node, which is small in this benchmark. The raw native rows of workload 7 measure `telemetry:execute` with no-op native handlers and are the same on both. The environment was Gleam 1.19.2, Erlang/OTP 29, ERTS 17.1.1 and telemetry 1.4.2 on an Apple M4 with 10 BEAM schedulers under macOS; frequency and competing load were not recorded.
 
 ### 2026-10-06
 

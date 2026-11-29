@@ -1,6 +1,6 @@
 {
   "date": "2026-11-29",
-  "head": "7d68354ef396c69f683f8589f70b5696a6a838d9",
+  "head": "f8f15392a2f57279da7bdcbd97edcec767238b13",
   "baseline_head": "d00541b16ca1a7aad39681a8a57e849c2656d40b",
   "worktree": "Run A at head with uncommitted documentation only; run B on a detached checkout of baseline_head with this head's test/benchmark.gleam and test/subscriber_table_test_ffi.erl copied in. Runs alternated main, branch, main, branch; the first of each is retained.",
   "command": "nix develop --command gleam run -m benchmark",
@@ -23,14 +23,14 @@
     "gleam.toml": "fab716b3e9393a24ca86674cfb8b7a4a0675be4134b400e1f7ee81fc9c629edf",
     "manifest.toml": "50e749ddc80f019e0499cb2144a9bf537e51d1d00570eba07440dea416e9fa09",
     "src/sinal.gleam": "f129abc5a838eeb70bb83403b7d3f505cfc8907027b7424acd8959e2bec058d3",
-    "src/sinal_subscribers_ffi.erl": "be61112814da1151279a6109caf1c153b7016c5bda42c7e32802e3f9876a1168",
+    "src/sinal_subscribers_ffi.erl": "acc8be0f99e21c8897df9909f151b35d7bcc0dfdde774b8ad6a3be1608aad66f",
     "src/sinal_ffi.erl": "799e3de1a5485bfff51f9fa66d38efa64971f4755d76537e268684c3181609d9",
     "src/sinal/internal/janitor.gleam": "34358cd9281fa29455f507609d32a1f9c3164432fec2a49561f9e7284bf7e312",
     "src/sinal/internal/holder.gleam": "6d6503c5b66977ad0487f1274a409ca5cc8e574cde7309f2d995f780a8c7f65d",
     "src/sinal/internal/emit.gleam": "96db64deb4aab32ba55887acd4974c22468fec70a87016a151c3025bfb09213e",
     "src/sinal/fields.gleam": "172e790c732bb206a79163baee1772d29b16e12bf5f7e435b4aba3d31060dfed",
     "test/benchmark.gleam": "57bef2197883600dbe2e99ea726f2804a8603f2632ecf0a663c2f6b96a201066",
-    "test/subscriber_table_test_ffi.erl": "10bc9f1813c83145a69a46bba802d64bc63478ff2595c0ef9fdbe4b3c6b502c5"
+    "test/subscriber_table_test_ffi.erl": "8798e4f5c36a25f4f895ca0de0536b6851077c0e6a789b11378b248cccb3a3e2"
   },
-  "receipt_sha256": "b3b077131154fbf28789b03bd55dd6922c4c62f519765685c88c150d09284d97"
+  "receipt_sha256": "a472fb6da4def2105b7a46d8829995130fc54defc857670ea350bbfc1d2fed16"
 }
