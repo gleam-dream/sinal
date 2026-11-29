@@ -377,3 +377,12 @@ pub fn randomized_faults_leave_the_table_consistent_test() {
   let seed = system_time() % 1_000_000_007
   #(seed, stress(6000, seed)) |> should.equal(#(seed, []))
 }
+
+@external(erlang, "subscriber_table_test_ffi", "private_telemetry_references")
+fn private_telemetry_references() -> List(String)
+
+// Sinal uses only telemetry's public API: no source file calls a telemetry
+// module other than `telemetry`, whose internals can change in any release.
+pub fn sinal_calls_only_the_public_telemetry_module_test() {
+  private_telemetry_references() |> should.equal([])
+}

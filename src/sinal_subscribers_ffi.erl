@@ -100,15 +100,12 @@ reserve(Id, Token, Owner, EventNames) ->
             end
     end.
 
-%% Starts the sinal application, which creates the tables, and the telemetry
-%% application when either is not running.
+%% Starts the sinal application, which creates the tables, when it is not
+%% running. The telemetry application is started by `attach_bridge` when a
+%% bridge attach finds it stopped.
 ensure_started() ->
     case ets:whereis(?SUBSCRIBERS) of
         undefined -> start(sinal);
-        _ -> ok
-    end,
-    case whereis(telemetry_handler_table) of
-        undefined -> start(telemetry);
         _ -> ok
     end.
 
@@ -121,24 +118,36 @@ start(Application) ->
 bridge_id(EventName) ->
     {sinal_bridge, EventName}.
 
-%% Reads the native table for the event first, so that an event that has a
+%% Lists the event's native handlers first, so that an event that has a
 %% bridge already costs no call to the handler table server, and a stuck
-%% server cannot block the attach.
+%% server cannot block the attach. Only telemetry's public API is used.
 ensure_bridge(EventName) ->
     case has_bridge(EventName) of
         true ->
             ok;
         false ->
-            case telemetry:attach(bridge_id(EventName), EventName, fun ?MODULE:bridge/4, nil) of
-                ok -> ok;
-                {error, already_exists} -> ok
+            try
+                attach_bridge(EventName)
+            catch
+                exit:{noproc, _} ->
+                    start(telemetry),
+                    attach_bridge(EventName)
             end
     end.
 
+attach_bridge(EventName) ->
+    case telemetry:attach(bridge_id(EventName), EventName, fun ?MODULE:bridge/4, nil) of
+        ok -> ok;
+        {error, already_exists} -> ok
+    end.
+
+%% `telemetry:list_handlers/1` matches by prefix and reads the handler
+%% table directly, without calling its server, so a stuck server cannot
+%% block it; the exact bridge id selects this event's bridge.
 has_bridge(EventName) ->
     Id = bridge_id(EventName),
-    lists:any(fun(Handler) -> element(2, Handler) =:= Id end,
-              telemetry_handler_table:list_for_event(EventName)).
+    lists:any(fun(#{id := HandlerId}) -> HandlerId =:= Id end,
+              telemetry:list_handlers(EventName)).
 
 %% Detaches the registration Token under Id. Returns `{error, nil}` when Id
 %% holds another registration or none, or when the tables do not exist.

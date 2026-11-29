@@ -16,7 +16,8 @@
     detach_native_noops/2,
     emit_native/1,
     noop/4,
-    concurrent_emits/2
+    concurrent_emits/2,
+    private_telemetry_references/0
 ]).
 
 %% Suspends telemetry's handler table server: every native attach and
@@ -141,3 +142,16 @@ emit_until(Emit, Deadline, N) ->
         true -> N;
         false -> Emit(), emit_until(Emit, Deadline, N + 1)
     end.
+
+%% Every reference in Sinal's source to a telemetry module other than the
+%% public `telemetry` module, as `<<"file: module">>`: remote calls and
+%% `fun M:F/A` in src/*.erl, and the module of each `@external(erlang, ...)`
+%% in src/**/*.gleam.
+private_telemetry_references() ->
+    Erlang = [{F, "\\b(telemetry_[a-z0-9_]+):[a-z']"} || F <- filelib:wildcard("src/*.erl")],
+    Gleam = [{F, "@external\\(\\s*erlang\\s*,\\s*\"(telemetry_[a-z0-9_]*)\""} || F <- filelib:wildcard("src/**/*.gleam")],
+    lists:usort([iolist_to_binary([F, ": ", M])
+                 || {F, Pattern} <- Erlang ++ Gleam,
+                    {ok, Source} <- [file:read_file(F)],
+                    {match, Matches} <- [re:run(Source, Pattern, [global, {capture, all_but_first, binary}])],
+                    [M] <- Matches]).
