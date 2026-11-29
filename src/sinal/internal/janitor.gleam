@@ -80,6 +80,9 @@ fn holder(id: Dynamic) -> Result(#(Pid, Token), Nil)
 @external(erlang, "sinal_janitor_ffi", "detach_registration")
 fn detach_registration(id: Dynamic, token: Token) -> Result(Nil, Nil)
 
+@external(erlang, "sinal_janitor_ffi", "detach_settled")
+fn detach_settled(id: Dynamic, token: Token) -> Result(Nil, Nil)
+
 @external(erlang, "sinal_janitor_ffi", "await_restart")
 fn await_restart() -> Nil
 
@@ -182,10 +185,12 @@ fn install_for(
 
 /// Settles an install that raised as not attached. The native registry
 /// call can raise after its insert was queued at telemetry's handler table
-/// server, as when the call times out. Detaching sends that same server a
-/// later message from this process, so it is applied after the insert, and
-/// the token removes this registration and no other. The owner is watched
-/// as well: should the insert still land afterwards, the owner's exit
+/// server, as when the call times out. The detach first sends that server
+/// a request that it handles in mailbox order, so it is applied after the
+/// insert, and the token then removes this registration and no other. When
+/// the server does not answer that request, as while it is suspended, the
+/// insert may still land and nothing is detached. The owner is watched in
+/// either case: should the insert land afterwards, the owner's exit
 /// detaches it.
 fn install_raised(
   state: State,
@@ -194,7 +199,7 @@ fn install_raised(
   token: Token,
   exception: Exception,
 ) -> #(State, Installation) {
-  let _ = detach_captured(id, token)
+  let _ = capture(fn() { detach_settled(id, token) })
   #(watch(state, owner), InstallRaised(exception))
 }
 

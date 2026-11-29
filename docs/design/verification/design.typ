@@ -81,7 +81,7 @@
         [A separate consumer package must use public imports to verify the ordinary path, advanced configuration, caller-owned records and typed failure handling. Package-internal tests establish native behavior, and consumer compilation establishes what an external caller can use.],
         [The usage examples are a package of their own under `examples/usage`, one module per topic, each with a `run` function that asserts what the example does. The validation profiles build them without warnings and run them after the package tests. README consistency is reviewed manually. #adr(14) records why usage lives in examples and why the oracle and benchmark references stay as linked documents.],
         [A custom codec needs exact-key encoding, round-trip and malformed-foreign-value checks. An enumeration needs a test that lists every constructor and round-trips each one, because an exhaustive naming function does not prove that the value list is complete.],
-        [Documentation generation and an inspection of the built package check the public modules, native Erlang files, license, README and dependency manifest.],
+        [No automated check generates the documentation or inspects the built package. Before a release, a maintainer generates the documentation and inspects the built package by hand for the public modules, native Erlang files, license, README and dependency manifest. The release workflow validates the tag, the version, the ancestry of the tagged commit and the Hex status, then publishes.],
       )
     ]
   ])

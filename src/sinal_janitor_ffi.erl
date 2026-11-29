@@ -9,6 +9,7 @@
     handlers_of/1,
     holder/1,
     detach_registration/2,
+    detach_settled/2,
     await_restart/0
 ]).
 
@@ -41,26 +42,39 @@ send(Pid, Message) ->
 %% attached to several events is listed once.
 %%
 %% Telemetry inserts and deletes through its handler table server and
-%% reads the table directly. A synchronous call to that server first lets
-%% it apply the requests queued before this read, such as an insert from a
-%% janitor that exited while waiting for it.
+%% reads the table directly. A call to that server first lets it apply the
+%% requests queued before this read, such as an insert from a janitor that
+%% exited while waiting for it. The read goes ahead when the call is not
+%% answered.
 registrations() ->
+    _ = settle(),
+    read_registrations().
+
+read_registrations() ->
+    Handle = fun sinal_ffi:handle/4,
+    lists:usort([
+        {Owner, Id, Token}
+     || #{id := Id, function := Function, config := {sinal_owner, Owner, Token, _}}
+            <- telemetry:list_handlers([]),
+        Function =:= Handle
+    ]).
+
+%% Returns true once the handler table server has handled every request
+%% that reached it before this call, and false when it does not answer in
+%% time or is not running. The call is a request the server handles in
+%% mailbox order: a `sys` message such as `sys:get_state` is answered even
+%% by a suspended server, ahead of the requests queued behind its
+%% suspension. The id is a fresh reference, so the delete removes nothing.
+settle() ->
     case whereis(telemetry_handler_table) of
         undefined ->
-            [];
-        Server ->
-            try sys:get_state(Server) of
-                _ -> ok
+            false;
+        _ ->
+            try telemetry:detach(make_ref()) of
+                _ -> true
             catch
-                exit:_ -> ok
-            end,
-            Handle = fun sinal_ffi:handle/4,
-            lists:usort([
-                {Owner, Id, Token}
-             || #{id := Id, function := Function, config := {sinal_owner, Owner, Token, _}}
-                    <- telemetry:list_handlers([]),
-                Function =:= Handle
-            ])
+                exit:_ -> false
+            end
     end.
 
 %% The owners of every sinal handler, each once.
@@ -85,6 +99,22 @@ detach_registration(Id, Token) ->
     case holder(Id) of
         {ok, {_, Token}} -> sinal_ffi:telemetry_detach(Id);
         _ -> {error, nil}
+    end.
+
+%% Detaches the registration Token under Id once the handler table server
+%% has handled the requests queued before it, such as the insert of an
+%% install that timed out. Does nothing, and returns an error, when the
+%% server does not confirm in time: whether the insert will still land is
+%% then unknown, and the lookup of the token would miss it.
+detach_settled(Id, Token) ->
+    case settle() of
+        true ->
+            case [Held || {_, HandlerId, Held} <- read_registrations(), HandlerId =:= Id] of
+                [Token | _] -> sinal_ffi:telemetry_detach(Id);
+                _ -> {error, nil}
+            end;
+        false ->
+            {error, nil}
     end.
 
 %% Called while the janitor is not registered. Starts the sinal application

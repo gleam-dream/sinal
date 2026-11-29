@@ -370,7 +370,8 @@ pub fn with_label(subscription: Subscription, label: String) -> Subscription {
 /// handler, when the janitor exits before answering. When the native
 /// registry call raises, for example on its call timeout, the attach
 /// re-raises the exception and leaves no handler, so the same id can be
-/// attached again.
+/// attached again, unless the native handler table server stops answering
+/// the janitor: its owner's exit then removes the handler.
 pub fn attach(subscription: Subscription) -> Result(Attachment, AttachError) {
   let Subscription(id:, label:, install:) = subscription
   let raw_id = case id, label {

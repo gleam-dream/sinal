@@ -52,13 +52,8 @@ fn await_attach_received(pid: Pid, owner: Pid) -> Result(Nil, Nil)
 @external(erlang, "owner_test_ffi", "resume")
 fn resume(pid: Pid) -> Nil
 
-@external(erlang, "owner_test_ffi", "queue_insert")
-fn queue_insert(
-  id: Dynamic,
-  event: List(Dynamic),
-  owner: Pid,
-  token: ffi.Token,
-) -> Nil
+@external(erlang, "owner_test_ffi", "suspend_table_until_settled")
+fn suspend_table_until_settled() -> Nil
 
 type Captured(a) {
   Returned(a)
@@ -427,7 +422,9 @@ fn attach_raising(id: String, install: fn(Dynamic, ffi.Token) -> Nil) -> Nil {
 }
 
 // The native insert lands and the install then raises, as when the
-// registry call times out after the table server applied it. A raised
+// registry call times out after the table server applied it. No public
+// call makes the native call raise after its insert, so this test
+// replaces the installer that `sinal.attach` gives the janitor. A raised
 // attach means no handler, and the same id attaches again.
 pub fn an_install_that_raises_after_its_insert_leaves_no_handler_test() {
   let name = ["owner_test", "raised_after_insert"]
@@ -454,24 +451,30 @@ pub fn an_install_that_raises_after_its_insert_leaves_no_handler_test() {
   let assert Ok(Nil) = sinal.detach(attachment)
 }
 
-// The install raises while its insert is still queued at the table
-// server, as when the registry call times out first. The insert is
-// applied later, and must still leave no handler.
-pub fn an_install_that_raises_before_its_queued_insert_leaves_no_handler_test() {
-  let name = ["owner_test", "raised_before_insert"]
-  let event = sinal.event(name, fields.int("n"), fields.empty())
-  let id = "owner_test_raised_before_insert"
-  attach_raising(id, fn(raw_id, token) {
-    queue_insert(
-      raw_id,
-      [atom("owner_test"), atom("raised_before_insert")],
-      process.self(),
-      token,
+// The registry call times out while the table server is suspended, so its
+// insert is still queued when the attach raises. The insert is applied
+// later, and the attach must still leave no handler. The server stays
+// suspended until the janitor's cleanup has queued behind the insert, so
+// the order is set by the queue, and the timeout makes this take five
+// seconds.
+pub fn an_attach_that_times_out_before_its_queued_insert_leaves_no_handler_test() {
+  let event =
+    sinal.event(
+      ["owner_test", "timed_out_insert"],
+      fields.int("n"),
+      fields.empty(),
     )
-  })
+  let id = "owner_test_timed_out_insert"
+  let seen = process.new_subject()
+  suspend_table_until_settled()
+  case
+    capture(fn() { sinal.attach(counting(event, seen) |> sinal.with_id(id)) })
+  {
+    Raised(_) -> Nil
+    Returned(r) -> panic as { "the attach did not raise: " <> string.inspect(r) }
+  }
   native_attached(id) |> should.be_false
 
-  let seen = process.new_subject()
   let assert Ok(attachment) =
     sinal.attach(counting(event, seen) |> sinal.with_id(id))
   sinal.emit(event, 1, Nil)
