@@ -2,11 +2,14 @@
 //// process exits, for any reason, sinal's janitor detaches its handlers.
 
 import gleam/dynamic.{type Dynamic}
+import gleam/erlang/atom
 import gleam/erlang/process.{type Pid}
 import gleam/string
 import gleeunit/should
 import sinal
 import sinal/fields
+import sinal/internal/ffi
+import sinal/internal/janitor as sinal_janitor
 
 type Supervisor
 
@@ -48,6 +51,14 @@ fn await_attach_received(pid: Pid, owner: Pid) -> Result(Nil, Nil)
 
 @external(erlang, "owner_test_ffi", "resume")
 fn resume(pid: Pid) -> Nil
+
+@external(erlang, "owner_test_ffi", "queue_insert")
+fn queue_insert(
+  id: Dynamic,
+  event: List(Dynamic),
+  owner: Pid,
+  token: ffi.Token,
+) -> Nil
 
 type Captured(a) {
   Returned(a)
@@ -390,4 +401,80 @@ pub fn an_attach_fails_without_a_handler_when_the_janitor_exits_test() {
   }
   native_attached("owner_test_lost_janitor") |> should.be_false
   process.kill(attacher)
+}
+
+/// Installs through the janitor with `install`, which must raise, and
+/// returns once the janitor has re-raised it here.
+fn attach_raising(id: String, install: fn(Dynamic, ffi.Token) -> Nil) -> Nil {
+  let raw_id = ffi.to_dynamic(id)
+  let token = ffi.new_token()
+  let outcome =
+    capture(fn() {
+      sinal_janitor.attach(
+        owner: process.self(),
+        id: raw_id,
+        token:,
+        install: fn() {
+          install(raw_id, token)
+          panic as "the native call raises after its insert"
+        },
+      )
+    })
+  case outcome {
+    Raised(_) -> Nil
+    Returned(r) -> panic as { "the attach did not raise: " <> string.inspect(r) }
+  }
+}
+
+// The native insert lands and the install then raises, as when the
+// registry call times out after the table server applied it. A raised
+// attach means no handler, and the same id attaches again.
+pub fn an_install_that_raises_after_its_insert_leaves_no_handler_test() {
+  let name = ["owner_test", "raised_after_insert"]
+  let event = sinal.event(name, fields.int("n"), fields.empty())
+  let id = "owner_test_raised_after_insert"
+  attach_raising(id, fn(raw_id, token) {
+    let assert Ok(Nil) =
+      ffi.telemetry_attach_many(
+        raw_id,
+        [[atom.create("owner_test"), atom.create("raised_after_insert")]],
+        process.self(),
+        token,
+        fn(_, _, _) { Nil },
+      )
+    Nil
+  })
+  native_attached(id) |> should.be_false
+
+  let seen = process.new_subject()
+  let assert Ok(attachment) =
+    sinal.attach(counting(event, seen) |> sinal.with_id(id))
+  sinal.emit(event, 1, Nil)
+  process.receive(seen, 0) |> should.equal(Ok(1))
+  let assert Ok(Nil) = sinal.detach(attachment)
+}
+
+// The install raises while its insert is still queued at the table
+// server, as when the registry call times out first. The insert is
+// applied later, and must still leave no handler.
+pub fn an_install_that_raises_before_its_queued_insert_leaves_no_handler_test() {
+  let name = ["owner_test", "raised_before_insert"]
+  let event = sinal.event(name, fields.int("n"), fields.empty())
+  let id = "owner_test_raised_before_insert"
+  attach_raising(id, fn(raw_id, token) {
+    queue_insert(
+      raw_id,
+      [atom("owner_test"), atom("raised_before_insert")],
+      process.self(),
+      token,
+    )
+  })
+  native_attached(id) |> should.be_false
+
+  let seen = process.new_subject()
+  let assert Ok(attachment) =
+    sinal.attach(counting(event, seen) |> sinal.with_id(id))
+  sinal.emit(event, 1, Nil)
+  process.receive(seen, 0) |> should.equal(Ok(1))
+  let assert Ok(Nil) = sinal.detach(attachment)
 }
