@@ -1,4 +1,4 @@
-# Run A: this change (feat/subscriber-table at f8f1539)
+# Run A: this change (feat/subscriber-table at 224b12f)
    Compiled in 0.16s
     Running benchmark.main
 ================================================================================

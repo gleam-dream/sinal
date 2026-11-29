@@ -1,6 +1,6 @@
 {
   "date": "2026-11-29",
-  "head": "f8f15392a2f57279da7bdcbd97edcec767238b13",
+  "head": "224b12f24a0dd0c6f45a3c70254423e907dd465f",
   "baseline_head": "d00541b16ca1a7aad39681a8a57e849c2656d40b",
   "worktree": "Run A at head with uncommitted documentation only; run B on a detached checkout of baseline_head with this head's test/benchmark.gleam and test/subscriber_table_test_ffi.erl copied in. Runs alternated main, branch, main, branch; the first of each is retained.",
   "command": "nix develop --command gleam run -m benchmark",
@@ -32,5 +32,5 @@
     "test/benchmark.gleam": "57bef2197883600dbe2e99ea726f2804a8603f2632ecf0a663c2f6b96a201066",
     "test/subscriber_table_test_ffi.erl": "8798e4f5c36a25f4f895ca0de0536b6851077c0e6a789b11378b248cccb3a3e2"
   },
-  "receipt_sha256": "a472fb6da4def2105b7a46d8829995130fc54defc857670ea350bbfc1d2fed16"
+  "receipt_sha256": "65484966c0f93b025687be6e1aea8c05f512c150eb4dbbb334224ef3a7c6b554"
 }
