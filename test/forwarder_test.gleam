@@ -627,6 +627,21 @@ pub fn restart_under_load_never_inflates_capacity_test() {
   process.receive(done, 2000) |> should.equal(Ok(Nil))
   process.receive(done, 2000) |> should.equal(Ok(Nil))
 
+  // The hammers' last admitted events may still wait in the forwarder's
+  // mailbox. A marker sent after them is dispatched after them, so once it
+  // arrives the forwarder holds nothing, and the blocking handler attached
+  // below sees only the probes.
+  let marker =
+    sinal.event(
+      ["forwarder_test", "race_drained"],
+      fields.empty(),
+      fields.empty(),
+    )
+  let drained = process.new_subject()
+  let _marker_attachment =
+    sinal.observe(marker, fn(_, _) { process.send(drained, Nil) })
+  await_drained(fwd, marker, drained)
+
   // Whatever incarnation is now running is exactly the one that lived
   // through the race above (no further restart here, which would reset the
   // counter and hide a leak). Capacity must still be exactly 3: three
@@ -657,6 +672,26 @@ pub fn restart_under_load_never_inflates_capacity_test() {
     { dropped.rejected == 0 && dropped.lost == 0 && dropped.unavailable == 0 }
     |> should.equal(False)
   })
+}
+
+/// Sends `marker` through the forwarder until it is admitted, then waits
+/// for its delivery: every event admitted before it has been dispatched.
+fn await_drained(
+  fwd: forwarder.Forwarder,
+  marker: sinal.Event(Nil, Nil),
+  drained: process.Subject(Nil),
+) -> Nil {
+  case forwarder.emit(fwd, marker, Nil, Nil) {
+    Ok(Nil) -> {
+      let assert Ok(Nil) = process.receive(drained, 2000)
+      Nil
+    }
+    Error(_) -> {
+      // A full forwarder admits again once it dispatches; retry.
+      process.sleep(1)
+      await_drained(fwd, marker, drained)
+    }
+  }
 }
 
 fn drain_dropped(
