@@ -4,10 +4,10 @@ import gleam/erlang/atom
 import gleam/erlang/process
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import gleam/result
 import gleam/string
 import gleeunit
 import gleeunit/should
+import native
 import sinal
 import sinal/fields
 import sinal/internal/ffi
@@ -74,21 +74,14 @@ pub fn observe_malformed_native_map_skips_one_invocation_test() {
   let attachment =
     sinal.observe(ev, fn(_count, _metadata) { process.send(subject, Nil) })
 
-  let failure_event = telemetry_failure_event()
+  let failure_event = handler_failure_event()
   let listener_id =
     ffi.to_dynamic(atom.create("observe_malformed_failure_listener"))
   let failure_subject = process.new_subject()
   let listener = fn(_, measurements, metadata) {
     process.send(failure_subject, decode_failure_event(measurements, metadata))
   }
-  let assert Ok(Nil) =
-    ffi.telemetry_attach_many(
-      listener_id,
-      [failure_event],
-      process.self(),
-      ffi.new_token(),
-      listener,
-    )
+  let assert Ok(Nil) = native.attach(listener_id, [failure_event], listener)
 
   native_emit(
     ev_name,
@@ -96,11 +89,11 @@ pub fn observe_malformed_native_map_skips_one_invocation_test() {
     native_map([]),
   )
   process.receive(subject, 50) |> should.be_error()
-  // The skipped invocation is not a handler failure to telemetry.
+  // The skipped invocation is not a handler failure.
   process.receive(failure_subject, 50) |> should.be_error()
   native_emit(ev_name, native_map([#(key, dynamic.int(1))]), native_map([]))
   process.receive(subject, 100) |> should.equal(Ok(Nil))
-  let _ = ffi.telemetry_detach(listener_id)
+  let _ = native.detach(listener_id)
   sinal.detach(attachment) |> should.equal(Ok(Nil))
 }
 
@@ -109,59 +102,30 @@ pub fn observe_callback_panic_keeps_native_failure_isolation_test() {
   let ev = sinal.event(ev_name, fields.empty(), fields.empty())
   let attachment = sinal.observe(ev, fn(_, _) { panic as "observer panic" })
 
-  let failure_event = telemetry_failure_event()
+  let failure_event = handler_failure_event()
   let listener_id =
     ffi.to_dynamic(atom.create("observe_panic_failure_listener"))
   let failure_subject = process.new_subject()
   let listener = fn(_, measurements, metadata) {
     process.send(failure_subject, decode_failure_event(measurements, metadata))
   }
-  let assert Ok(Nil) =
-    ffi.telemetry_attach_many(
-      listener_id,
-      [failure_event],
-      process.self(),
-      ffi.new_token(),
-      listener,
-    )
+  let assert Ok(Nil) = native.attach(listener_id, [failure_event], listener)
 
   sinal.emit(ev, Nil, Nil)
   let assert Ok(failure) = process.receive(failure_subject, 100)
   failure.event_name |> should.equal(["test", "observe_panic"])
   is_panic_reason(failure.reason, "observer panic") |> should.equal(True)
   failure.has_stacktrace |> should.equal(True)
-  let _ = ffi.telemetry_detach(listener_id)
+  let _ = native.detach(listener_id)
   sinal.detach(attachment) |> should.equal(Error(Nil))
 }
 
-@external(erlang, "telemetry", "list_handlers")
-fn list_handlers(prefix: List(atom.Atom)) -> List(Dynamic)
-
-/// The native ids of the handlers attached to `name`.
-fn handler_ids(name: List(String)) -> List(Dynamic) {
-  list_handlers(list.map(name, atom.create))
-  |> list.filter_map(fn(handler) {
-    decode.run(
-      handler,
-      decode.field(atom.create("id"), decode.dynamic, decode.success),
-    )
-  })
+/// The Sinal subscriptions of exactly the event `name`.
+fn handlers_of(name: List(String)) -> List(sinal.Handler) {
+  list.filter(sinal.handlers(), fn(handler) { handler.events == [name] })
 }
 
-fn label_of(id: Dynamic) -> Result(String, Nil) {
-  let decoder = {
-    use tag <- decode.field(0, atom.decoder())
-    use label <- decode.field(1, decode.string)
-    use _n <- decode.field(2, decode.int)
-    case atom.to_string(tag) {
-      "sinal_handler" -> decode.success(label)
-      _ -> decode.failure("", "a labelled sinal handler id")
-    }
-  }
-  decode.run(id, decoder) |> result.replace_error(Nil)
-}
-
-pub fn a_label_names_the_handler_in_list_handlers_test() {
+pub fn a_label_names_the_handler_in_handlers_test() {
   let ev =
     sinal.event(["sinal_test", "labelled"], fields.int("n"), fields.empty())
   let seen = process.new_subject()
@@ -177,9 +141,9 @@ pub fn a_label_names_the_handler_in_list_handlers_test() {
     )
   let unlabelled = sinal.observe(ev, fn(_, _) { Nil })
 
-  let ids = handler_ids(["sinal_test", "labelled"])
-  list.length(ids) |> should.equal(3)
-  list.filter_map(ids, label_of)
+  let listed = handlers_of(["sinal_test", "labelled"])
+  list.length(listed) |> should.equal(3)
+  list.filter_map(listed, fn(handler) { option.to_result(handler.label, Nil) })
   |> should.equal(["billing_metrics", "billing_metrics"])
 
   sinal.emit(ev, 7, Nil)
@@ -189,7 +153,7 @@ pub fn a_label_names_the_handler_in_list_handlers_test() {
   sinal.detach(first) |> should.equal(Ok(Nil))
   sinal.detach(second) |> should.equal(Ok(Nil))
   sinal.detach(unlabelled) |> should.equal(Ok(Nil))
-  handler_ids(["sinal_test", "labelled"]) |> should.equal([])
+  handlers_of(["sinal_test", "labelled"]) |> should.equal([])
 }
 
 pub fn any_string_is_a_label_and_with_id_wins_test() {
@@ -202,9 +166,12 @@ pub fn any_string_is_a_label_and_with_id_wins_test() {
       |> sinal.with_label("ignored")
       |> sinal.with_id("sinal-test-label-id"),
     )
-  let ids = handler_ids(["sinal_test", "label_id"])
-  list.filter_map(ids, label_of) |> should.equal([""])
-  list.contains(ids, dynamic.string("sinal-test-label-id"))
+  let listed = handlers_of(["sinal_test", "label_id"])
+  list.filter_map(listed, fn(handler) { option.to_result(handler.label, Nil) })
+  |> should.equal([""])
+  list.any(listed, fn(handler) {
+    handler.id == option.Some("sinal-test-label-id")
+  })
   |> should.be_true()
   sinal.detach(empty) |> should.equal(Ok(Nil))
   sinal.detach(named) |> should.equal(Ok(Nil))
@@ -791,11 +758,9 @@ pub fn emitted_maps_carry_exactly_the_encoded_keys_test() {
   let raw = process.new_subject()
   let listener_id = ffi.to_dynamic(atom.create("encoded_keys_listener"))
   let assert Ok(Nil) =
-    ffi.telemetry_attach_many(
+    native.attach(
       listener_id,
       [[atom.create("test"), atom.create("encoded_keys")]],
-      process.self(),
-      ffi.new_token(),
       fn(_, measurements, metadata) {
         process.send(raw, #(measurements, metadata))
       },
@@ -805,7 +770,7 @@ pub fn emitted_maps_carry_exactly_the_encoded_keys_test() {
   |> should.equal(
     Ok(#(native_map([#("count", dynamic.int(3))]), native_map([]))),
   )
-  let _ = ffi.telemetry_detach(listener_id)
+  let _ = native.detach(listener_id)
 }
 
 pub fn malformed_measurements_invokes_failure_observer_and_keeps_handler_test() {
@@ -826,8 +791,8 @@ pub fn malformed_measurements_invokes_failure_observer_and_keeps_handler_test() 
   let assert Ok(att) =
     sinal.attach(sinal.handler([ev], handler, on_failure) |> sinal.with_id(hid))
 
-  // Listen for native telemetry [telemetry, handler, failure]
-  let failure_event = telemetry_failure_event()
+  // Listen for Sinal's [sinal, handler, failure]
+  let failure_event = handler_failure_event()
   let listener_id =
     ffi.to_dynamic(atom.create("telemetry_failure_listener_meas"))
   let telemetry_failure_subject = process.new_subject()
@@ -835,14 +800,7 @@ pub fn malformed_measurements_invokes_failure_observer_and_keeps_handler_test() 
     let rec = decode_failure_event(measurements, metadata)
     process.send(telemetry_failure_subject, #(ev_name, rec))
   }
-  let assert Ok(Nil) =
-    ffi.telemetry_attach_many(
-      listener_id,
-      [failure_event],
-      process.self(),
-      ffi.new_token(),
-      listener_cb,
-    )
+  let assert Ok(Nil) = native.attach(listener_id, [failure_event], listener_cb)
 
   // Emit raw foreign event with bad measurement (string instead of int)
   let bad_measurements = native_map([#(key, dynamic.string("not_an_int"))])
@@ -856,9 +814,9 @@ pub fn malformed_measurements_invokes_failure_observer_and_keeps_handler_test() 
     _ -> panic as "expected MalformedMeasurements"
   }
 
-  // Telemetry saw no failing handler, so it removed nothing.
+  // Sinal saw no failing handler, so it removed nothing.
   process.receive(telemetry_failure_subject, 50) |> should.be_error()
-  let _ = ffi.telemetry_detach(listener_id)
+  let _ = native.detach(listener_id)
 
   // The handler stays attached and runs on the next well-formed event.
   native_emit(ev_name, native_map([#(key, dynamic.int(7))]), native_map([]))
@@ -884,8 +842,8 @@ pub fn malformed_metadata_invokes_failure_observer_and_keeps_handler_test() {
   let assert Ok(att) =
     sinal.attach(sinal.handler([ev], handler, on_failure) |> sinal.with_id(hid))
 
-  // Listen for native telemetry [telemetry, handler, failure]
-  let failure_event = telemetry_failure_event()
+  // Listen for Sinal's [sinal, handler, failure]
+  let failure_event = handler_failure_event()
   let listener_id =
     ffi.to_dynamic(atom.create("telemetry_failure_listener_meta"))
   let telemetry_failure_subject = process.new_subject()
@@ -893,14 +851,7 @@ pub fn malformed_metadata_invokes_failure_observer_and_keeps_handler_test() {
     let rec = decode_failure_event(measurements, metadata)
     process.send(telemetry_failure_subject, #(ev_name, rec))
   }
-  let assert Ok(Nil) =
-    ffi.telemetry_attach_many(
-      listener_id,
-      [failure_event],
-      process.self(),
-      ffi.new_token(),
-      listener_cb,
-    )
+  let assert Ok(Nil) = native.attach(listener_id, [failure_event], listener_cb)
 
   // Emit raw foreign event with bad metadata (int instead of string)
   let bad_metadata = native_map([#(key, dynamic.int(999))])
@@ -913,9 +864,9 @@ pub fn malformed_metadata_invokes_failure_observer_and_keeps_handler_test() {
     _ -> panic as "expected MalformedMetadata"
   }
 
-  // Telemetry saw no failing handler, so it removed nothing.
+  // Sinal saw no failing handler, so it removed nothing.
   process.receive(telemetry_failure_subject, 50) |> should.be_error()
-  let _ = ffi.telemetry_detach(listener_id)
+  let _ = native.detach(listener_id)
 
   // The handler stays attached and runs on the next well-formed event.
   native_emit(
@@ -940,7 +891,7 @@ pub fn handler_returned_error_invokes_failure_observer_and_removes_handler_test(
   let assert Ok(att) =
     sinal.attach(sinal.handler([ev], handler, on_failure) |> sinal.with_id(hid))
 
-  let failure_event = telemetry_failure_event()
+  let failure_event = handler_failure_event()
   let listener_id =
     ffi.to_dynamic(atom.create("telemetry_failure_listener_return"))
   let telemetry_failure_subject = process.new_subject()
@@ -948,14 +899,7 @@ pub fn handler_returned_error_invokes_failure_observer_and_removes_handler_test(
     let rec = decode_failure_event(measurements, metadata)
     process.send(telemetry_failure_subject, #(ev_name, rec))
   }
-  let assert Ok(Nil) =
-    ffi.telemetry_attach_many(
-      listener_id,
-      [failure_event],
-      process.self(),
-      ffi.new_token(),
-      listener_cb,
-    )
+  let assert Ok(Nil) = native.attach(listener_id, [failure_event], listener_cb)
 
   sinal.emit(ev, Nil, Nil)
 
@@ -966,7 +910,7 @@ pub fn handler_returned_error_invokes_failure_observer_and_removes_handler_test(
   let assert Ok(#(actual_failure_ev_name, rec)) =
     process.receive(telemetry_failure_subject, 100)
   actual_failure_ev_name
-  |> should.equal(telemetry_failure_event())
+  |> should.equal(handler_failure_event())
   rec.has_valid_times |> should.equal(True)
   rec.event_name |> should.equal(["test", "handler_error"])
   rec.kind |> should.equal("error")
@@ -974,8 +918,9 @@ pub fn handler_returned_error_invokes_failure_observer_and_removes_handler_test(
   |> should.equal(True)
   rec.has_stacktrace |> should.equal(True)
   term_equals(rec.handler_id, ffi.to_dynamic(hid)) |> should.equal(True)
-  is_owned_config(rec.handler_config) |> should.equal(True)
-  let _ = ffi.telemetry_detach(listener_id)
+  // Sinal reports no handler configuration.
+  term_equals(rec.handler_config, ffi.to_dynamic(Nil)) |> should.equal(True)
+  let _ = native.detach(listener_id)
 
   sinal.detach(att) |> should.equal(Error(Nil))
 }
@@ -994,7 +939,7 @@ pub fn unexpected_callback_crash_not_converted_to_typed_error_test() {
   let assert Ok(att) =
     sinal.attach(sinal.handler([ev], handler, on_failure) |> sinal.with_id(hid))
 
-  let failure_event = telemetry_failure_event()
+  let failure_event = handler_failure_event()
   let listener_id =
     ffi.to_dynamic(atom.create("telemetry_failure_listener_crash"))
   let telemetry_failure_subject = process.new_subject()
@@ -1002,14 +947,7 @@ pub fn unexpected_callback_crash_not_converted_to_typed_error_test() {
     let rec = decode_failure_event(measurements, metadata)
     process.send(telemetry_failure_subject, #(ev_name, rec))
   }
-  let assert Ok(Nil) =
-    ffi.telemetry_attach_many(
-      listener_id,
-      [failure_event],
-      process.self(),
-      ffi.new_token(),
-      listener_cb,
-    )
+  let assert Ok(Nil) = native.attach(listener_id, [failure_event], listener_cb)
 
   // Emitter receives Ok(Nil) — subscriber crash is isolated
   sinal.emit(ev, Nil, Nil)
@@ -1021,15 +959,16 @@ pub fn unexpected_callback_crash_not_converted_to_typed_error_test() {
   let assert Ok(#(actual_failure_ev_name, rec)) =
     process.receive(telemetry_failure_subject, 100)
   actual_failure_ev_name
-  |> should.equal(telemetry_failure_event())
+  |> should.equal(handler_failure_event())
   rec.has_valid_times |> should.equal(True)
   rec.event_name |> should.equal(["test", "crash_not_converted"])
   rec.kind |> should.equal("error")
   is_panic_reason(rec.reason, "unexpected crash") |> should.equal(True)
   rec.has_stacktrace |> should.equal(True)
   term_equals(rec.handler_id, ffi.to_dynamic(hid)) |> should.equal(True)
-  is_owned_config(rec.handler_config) |> should.equal(True)
-  let _ = ffi.telemetry_detach(listener_id)
+  // Sinal reports no handler configuration.
+  term_equals(rec.handler_config, ffi.to_dynamic(Nil)) |> should.equal(True)
+  let _ = native.detach(listener_id)
 
   // Handler was removed
   sinal.detach(att) |> should.equal(Error(Nil))
@@ -1078,8 +1017,8 @@ pub type Method {
   Post
 }
 
-fn telemetry_failure_event() -> List(atom.Atom) {
-  [atom.create("telemetry"), atom.create("handler"), atom.create("failure")]
+fn handler_failure_event() -> List(atom.Atom) {
+  [atom.create("sinal"), atom.create("handler"), atom.create("failure")]
 }
 
 @external(erlang, "scope_test_ffi", "native_map")
@@ -1097,11 +1036,6 @@ fn panic_message(work: fn() -> a) -> Result(String, Nil)
 
 @external(erlang, "scope_test_ffi", "span_context_term")
 fn span_context_term(context: span.SpanContext) -> Dynamic
-
-/// True for `{sinal_owner, Owner, Token, Callback}`: the native config of every
-/// sinal handler, which names the process that owns it.
-@external(erlang, "scope_test_ffi", "is_owned_config")
-fn is_owned_config(term: Dynamic) -> Bool
 
 @external(erlang, "scope_test_ffi", "catch_exception")
 fn catch_exception(fun: fn() -> a) -> CatchOutcome(a)
@@ -2248,20 +2182,14 @@ pub fn raw_telemetry_handler_observes_sinal_emission_test() {
     process.send(subject, val)
   }
   let assert Ok(Nil) =
-    ffi.telemetry_attach_many(
-      listener_id,
-      [list.map(ev_name, atom.create)],
-      process.self(),
-      ffi.new_token(),
-      listener_cb,
-    )
+    native.attach(listener_id, [list.map(ev_name, atom.create)], listener_cb)
 
   sinal.emit(ev, 888, Nil)
 
   let assert Ok(received_val) = process.receive(subject, 100)
   term_equals(received_val, dynamic.int(888)) |> should.equal(True)
 
-  let _ = ffi.telemetry_detach(listener_id)
+  let _ = native.detach(listener_id)
 }
 
 pub fn sinal_handler_observes_raw_telemetry_emission_test() {

@@ -62,7 +62,7 @@
 ////   the name once at application start, never per request: each name
 ////   keeps its counters for the life of the node.
 //// - **A handler's exit, not just its raise, can take the forwarder down.**
-////   Native telemetry isolates a handler that raises. A handler that links
+////   Sinal isolates a handler that raises. A handler that links
 ////   to another process and receives an exit signal, or is sent `kill`, can
 ////   still stop the forwarder.
 //// - **Concurrent emitters may see a spurious, safe rejection near the

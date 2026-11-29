@@ -13,7 +13,7 @@ pub fn attach_starts_the_telemetry_application_test() {
     emit_without_telemetry: True,
     observed: Ok(1),
     running_after_observe: True,
-    detach_after_stop: Error(Nil),
+    detach_after_stop: Ok(Nil),
     scoped: Ok(2),
     running_after_scope: True,
   ))

@@ -1,94 +1,69 @@
-//// The janitor: one process of sinal's own OTP application that binds
-//// every handler registration to the process that made it, and detaches
-//// the registration when that process exits for any reason.
+//// The janitor: one process of sinal's own OTP application that removes
+//// the subscriptions of every owner that exits, and repairs what the
+//// subscriber table and the native bridges can lose.
 ////
-//// `sinal.attach` asks the janitor to install the handler for the calling
-//// process (the owner). The janitor installs it and monitors the owner. On
-//// the owner's `DOWN` it reads the native handler table and detaches every
-//// handler whose config names that owner. `sinal.detach` also runs in the
-//// janitor, so installation, detach and owner cleanup are serialized.
+//// `sinal.attach` writes a subscription to the subscriber table in the
+//// owner itself, then asks the janitor to monitor the owner. On the owner's
+//// `DOWN` the janitor deletes the owner's rows and reservations. Both are
+//// ETS operations on Sinal's own tables, so no cleanup waits on native
+//// telemetry's handler table server.
 ////
-//// The janitor keeps no record of handlers, only one monitor per owner.
-//// Each handler carries its owner and a token that names its registration
-//// in its native config (`{sinal_owner, Owner, Token, Callback}`), so the
-//// native handler table, which the longer-lived `telemetry` application
-//// owns, is the one record. A restarted janitor reads the owners back from
-//// it and monitors them again; the owners that exited while no janitor ran
-//// deliver their `DOWN` at once.
+//// The tables are the one record. The janitor keeps only one monitor per
+//// owner: a restarted janitor reads the owners back from the tables and
+//// monitors them again, and an owner that exited while no janitor ran
+//// delivers its `DOWN` at once. A periodic sweep removes the rows of owners
+//// that are no longer alive, monitors any owner it does not, and attaches
+//// again a bridge that foreign code detached, from a separate process so
+//// that a stuck handler table server never blocks the janitor.
 
 import gleam/dict.{type Dict}
-import gleam/dynamic.{type Dynamic}
+import gleam/erlang/atom.{type Atom}
 import gleam/erlang/process.{type Pid}
 import gleam/list
+import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
 import gleam/otp/supervision
-import sinal/internal/ffi.{type Token}
 
 /// The janitor's messages.
 pub opaque type Message {
-  Attach(
-    owner: Pid,
-    id: Dynamic,
-    token: Token,
-    install: fn() -> Result(Nil, Nil),
-    reply: process.Subject(Installation),
-  )
-  Detach(id: Dynamic, token: Token, reply: process.Subject(Result(Nil, Nil)))
+  Watch(owner: Pid)
+  Sweep(done: Option(process.Subject(Nil)))
   OwnerDown(process.Down)
 }
 
-type Exception
-
-type Captured(a) {
-  Returned(a)
-  Raised(Exception)
-}
-
-type Installation {
-  Installed
-  Refused
-  InstallRaised(Exception)
-}
-
-/// The owners the janitor monitors, each with its monitor.
+/// The owners the janitor monitors, each with its monitor, and the process
+/// that is attaching missing bridges, if any.
 type State {
-  State(owners: Dict(Pid, process.Monitor))
+  State(
+    self: process.Subject(Message),
+    owners: Dict(Pid, process.Monitor),
+    healer: Option(Pid),
+  )
 }
-
-@external(erlang, "sinal_janitor_ffi", "capture")
-fn capture(work: fn() -> a) -> Captured(a)
-
-@external(erlang, "sinal_janitor_ffi", "reraise")
-fn reraise(exception: Exception) -> a
 
 @external(erlang, "sinal_janitor_ffi", "name")
 fn name() -> process.Name(Message)
 
-@external(erlang, "sinal_janitor_ffi", "send")
-fn send(janitor: Pid, message: Message) -> Nil
-
-@external(erlang, "sinal_janitor_ffi", "owners")
+@external(erlang, "sinal_subscribers_ffi", "owners")
 fn owners() -> List(Pid)
 
-@external(erlang, "sinal_janitor_ffi", "handlers_of")
-fn handlers_of(owner: Pid) -> List(#(Dynamic, Token))
+@external(erlang, "sinal_subscribers_ffi", "dead_owners")
+fn dead_owners() -> List(Pid)
 
-@external(erlang, "sinal_janitor_ffi", "holder")
-fn holder(id: Dynamic) -> Result(#(Pid, Token), Nil)
+@external(erlang, "sinal_subscribers_ffi", "remove_owner")
+fn remove_owner(owner: Pid) -> Nil
 
-/// Detaches registration `token` under `id`, and nothing else.
-@external(erlang, "sinal_janitor_ffi", "detach_registration")
-fn detach_registration(id: Dynamic, token: Token) -> Result(Nil, Nil)
+@external(erlang, "sinal_subscribers_ffi", "missing_bridges")
+fn missing_bridges() -> List(List(Atom))
 
-@external(erlang, "sinal_janitor_ffi", "await_restart")
-fn await_restart() -> Nil
+@external(erlang, "sinal_subscribers_ffi", "attach_bridges")
+fn attach_bridges(names: List(List(Atom))) -> Nil
 
 /// How long the janitor may take to start.
 const init_timeout = 5000
 
-/// How many times a request waits for a janitor that is being restarted
-/// before it gives up.
-const restart_attempts = 100
+/// How often the janitor sweeps, in milliseconds.
+const sweep_interval = 1000
 
 /// The janitor's child specification, for sinal's application supervisor.
 pub fn supervised() -> supervision.ChildSpecification(Nil) {
@@ -97,10 +72,11 @@ pub fn supervised() -> supervision.ChildSpecification(Nil) {
 
 fn start() -> Result(actor.Started(Nil), actor.StartError) {
   actor.new_with_initialiser(init_timeout, fn(subject) {
-    // The actor registers its name before this runs. A registration made
-    // from now on either reaches this incarnation as a message, or was
-    // installed earlier and is in the table read here.
-    let state = list.fold(owners(), State(dict.new()), watch)
+    // The actor registers its name before this runs. An owner that attaches
+    // from now on either reaches this incarnation with `Watch`, or wrote its
+    // rows earlier and is in the tables read here.
+    let state = list.fold(owners(), State(subject, dict.new(), None), watch)
+    let _ = process.send_after(subject, sweep_interval, Sweep(None))
     actor.initialised(state)
     |> actor.selecting(
       process.new_selector()
@@ -119,62 +95,46 @@ fn handle_message(
   message: Message,
 ) -> actor.Next(State, Message) {
   case message {
-    Attach(owner:, id:, token: _, install:, reply:) -> {
-      let #(state, installation) = install_for(state, owner, id, install)
-      process.send(reply, installation)
-      actor.continue(state)
-    }
-    Detach(id:, token:, reply:) -> {
-      process.send(reply, detach_captured(id, token))
-      actor.continue(state)
-    }
+    Watch(owner:) -> actor.continue(watch(state, owner))
     OwnerDown(process.ProcessDown(pid:, ..)) -> {
-      // A detach that raises must not skip the others or stop the janitor.
-      list.each(handlers_of(pid), fn(handler) {
-        detach_captured(handler.0, handler.1)
-      })
-      actor.continue(State(owners: dict.delete(state.owners, pid)))
+      remove_owner(pid)
+      actor.continue(State(..state, owners: dict.delete(state.owners, pid)))
     }
     OwnerDown(process.PortDown(..)) -> actor.continue(state)
-  }
-}
-
-fn detach_captured(id: Dynamic, token: Token) -> Result(Nil, Nil) {
-  case capture(fn() { detach_registration(id, token) }) {
-    Returned(detached) -> detached
-    Raised(_) -> Error(Nil)
-  }
-}
-
-fn install_for(
-  state: State,
-  owner: Pid,
-  id: Dynamic,
-  install: fn() -> Result(Nil, Nil),
-) -> #(State, Installation) {
-  case capture(install) {
-    Returned(Ok(Nil)) -> #(watch(state, owner), Installed)
-    Raised(exception) -> #(state, InstallRaised(exception))
-    Returned(Error(Nil)) ->
-      case holder(id) {
-        // The id is held by an owner that exited and whose `DOWN` is still
-        // in the mailbox, as when a supervisor restarts a process that
-        // attaches under a stable `with_id` id. The new owner takes it
-        // over; the old owner's `DOWN` finds no handler of its own there.
-        Ok(#(holder, held)) ->
-          case process.is_alive(holder) {
-            True -> #(state, Refused)
-            False -> {
-              let _ = detach_captured(id, held)
-              case capture(install) {
-                Returned(Ok(Nil)) -> #(watch(state, owner), Installed)
-                Returned(Error(Nil)) -> #(state, Refused)
-                Raised(exception) -> #(state, InstallRaised(exception))
-              }
-            }
-          }
-        Error(Nil) -> #(state, Refused)
+    Sweep(done:) -> {
+      case done {
+        None -> {
+          let _ = process.send_after(state.self, sweep_interval, Sweep(None))
+          Nil
+        }
+        Some(_) -> Nil
       }
+      actor.continue(sweep_tables(state, done))
+    }
+  }
+}
+
+fn sweep_tables(state: State, done: Option(process.Subject(Nil))) -> State {
+  list.each(dead_owners(), remove_owner)
+  let state = list.fold(owners(), state, watch)
+  let healing = case state.healer {
+    Some(healer) -> process.is_alive(healer)
+    None -> False
+  }
+  case healing, done {
+    True, None -> state
+    _, _ -> {
+      let missing = missing_bridges()
+      let healer =
+        process.spawn_unlinked(fn() {
+          attach_bridges(missing)
+          case done {
+            Some(done) -> process.send(done, Nil)
+            None -> Nil
+          }
+        })
+      State(..state, healer: Some(healer))
+    }
   }
 }
 
@@ -184,88 +144,38 @@ fn watch(state: State, owner: Pid) -> State {
   case dict.has_key(state.owners, owner) {
     True -> state
     False ->
-      State(owners: dict.insert(state.owners, owner, process.monitor(owner)))
+      State(
+        ..state,
+        owners: dict.insert(state.owners, owner, process.monitor(owner)),
+      )
   }
 }
 
-/// Runs `install` in the janitor and, when it returns `Ok`, binds handler
-/// `id` to `owner`: the janitor detaches it when `owner` exits. `install`
-/// attaches the handler with `token` in its config and returns `Error(Nil)`
-/// when the id is taken; an exception it raises is re-raised here.
-///
-/// Waits for the janitor's answer with no deadline: a request the janitor
-/// can still apply never outlives the caller's decision, so a failed attach
-/// leaves no handler. The janitor is a local supervised process, so either
-/// its answer comes or it exits. When it exits first, the registration
-/// `token` names is detached, if the janitor installed it, and the attach
-/// panics.
-///
-/// Starts sinal's application when it is not running. Panics when the
-/// janitor does not come back after a restart.
-pub fn attach(
-  owner owner: Pid,
-  id id: Dynamic,
-  token token: Token,
-  install install: fn() -> Result(Nil, Nil),
-) -> Result(Nil, Nil) {
-  let janitor = await_running(restart_attempts)
-  case request(janitor, Attach(owner:, id:, token:, install:, reply: _)) {
-    Ok(Installed) -> Ok(Nil)
-    Ok(Refused) -> Error(Nil)
-    Ok(InstallRaised(exception)) -> reraise(exception)
-    Error(Nil) -> {
-      let _ = detach_registration(id, token)
-      panic as "sinal: the janitor exited before answering an attach"
-    }
+/// Asks the janitor to monitor `owner`, whose subscription is in the table.
+/// When no janitor runs, the next one finds the owner in the tables.
+pub fn watch_owner(owner: Pid) -> Nil {
+  case process.named(name()) {
+    Ok(janitor) -> send(janitor, Watch(owner))
+    Error(Nil) -> Nil
   }
 }
 
-/// Detaches registration `token` under `id` through the janitor. Returns
-/// `Error(Nil)` when `id` holds another registration or none. A detach
-/// whose janitor exits before answering is asked again of its successor:
-/// the token makes the request safe to repeat.
-pub fn detach(id id: Dynamic, token token: Token) -> Result(Nil, Nil) {
-  detach_attempt(id, token, restart_attempts)
-}
+@external(erlang, "sinal_janitor_ffi", "send")
+fn send(janitor: Pid, message: Message) -> Nil
 
-fn detach_attempt(
-  id: Dynamic,
-  token: Token,
-  attempts: Int,
-) -> Result(Nil, Nil) {
-  let janitor = await_running(restart_attempts)
-  case request(janitor, Detach(id:, token:, reply: _)) {
-    Ok(detached) -> detached
-    Error(Nil) if attempts > 0 -> detach_attempt(id, token, attempts - 1)
-    Error(Nil) -> panic as "sinal: the janitor keeps exiting"
-  }
-}
-
-/// Sends a request to the janitor `janitor` and waits for its answer, or
-/// returns `Error(Nil)` when that janitor exits first.
-fn request(
-  janitor: Pid,
-  make: fn(process.Subject(a)) -> Message,
-) -> Result(a, Nil) {
-  let reply = process.new_subject()
+/// Runs one sweep now and returns once it is complete, bridges included.
+/// Panics when no janitor runs or it exits first.
+pub fn sweep() -> Nil {
+  let assert Ok(janitor) = process.named(name())
+  let done = process.new_subject()
   let monitor = process.monitor(janitor)
-  send(janitor, make(reply))
+  send(janitor, Sweep(Some(done)))
   let answer =
     process.new_selector()
-    |> process.select_map(reply, Ok)
+    |> process.select_map(done, Ok)
     |> process.select_specific_monitor(monitor, fn(_) { Error(Nil) })
     |> process.selector_receive_forever
   process.demonitor_process(monitor)
-  answer
-}
-
-fn await_running(attempts: Int) -> Pid {
-  case process.named(name()) {
-    Ok(janitor) -> janitor
-    Error(Nil) if attempts > 0 -> {
-      await_restart()
-      await_running(attempts - 1)
-    }
-    Error(Nil) -> panic as "sinal: the janitor is not running"
-  }
+  let assert Ok(Nil) = answer
+  Nil
 }

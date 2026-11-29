@@ -4,6 +4,7 @@ import gleam/list
 import gleam/otp/actor
 import gleam/otp/supervision
 import gleeunit/should
+import native
 import sinal
 import sinal/fields
 import sinal/forwarder
@@ -419,7 +420,7 @@ pub fn raising_handler_is_detached_and_forwarder_survives_test() {
     sinal.observe(raise_ev, fn(_, _) { panic as "forwarder handler panic" })
 
   let failure_event = [
-    atom.create("telemetry"),
+    atom.create("sinal"),
     atom.create("handler"),
     atom.create("failure"),
   ]
@@ -427,13 +428,9 @@ pub fn raising_handler_is_detached_and_forwarder_survives_test() {
     ffi.to_dynamic(atom.create("forwarder_raise_failure_listener"))
   let failure_subject = process.new_subject()
   let assert Ok(Nil) =
-    ffi.telemetry_attach_many(
-      failure_listener_id,
-      [failure_event],
-      process.self(),
-      ffi.new_token(),
-      fn(_, _, _) { process.send(failure_subject, Nil) },
-    )
+    native.attach(failure_listener_id, [failure_event], fn(_, _, _) {
+      process.send(failure_subject, Nil)
+    })
 
   let sentinel_subject = process.new_subject()
   let _sentinel_attachment =
@@ -448,7 +445,7 @@ pub fn raising_handler_is_detached_and_forwarder_survives_test() {
   let assert Ok(pid_after) = process.receive(sentinel_subject, 200)
   pid_after |> should.equal(started.pid)
 
-  let _ = ffi.telemetry_detach(failure_listener_id)
+  let _ = native.detach(failure_listener_id)
 }
 
 // (f) Killing the forwarder with 2 messages in flight makes the next

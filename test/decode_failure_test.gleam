@@ -9,6 +9,7 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
 import gleeunit/should
+import native
 import sinal
 import sinal/diagnostic
 import sinal/fields
@@ -78,17 +79,15 @@ pub fn handler_reports_decode_failures_and_stays_attached_test() {
   let native_failures = process.new_subject()
   let listener_id = ffi.to_dynamic(atom.create("decode_failure_listener"))
   let assert Ok(Nil) =
-    ffi.telemetry_attach_many(
+    native.attach(
       listener_id,
       [
         [
-          atom.create("telemetry"),
+          atom.create("sinal"),
           atom.create("handler"),
           atom.create("failure"),
         ],
       ],
-      process.self(),
-      ffi.new_token(),
       fn(_, _, _) { process.send(native_failures, Nil) },
     )
   let assert Ok(attachment) =
@@ -118,7 +117,7 @@ pub fn handler_reports_decode_failures_and_stays_attached_test() {
   process.receive(runs, 20) |> should.be_error()
   // Telemetry never saw a failing handler, so it removed nothing.
   process.receive(native_failures, 20) |> should.be_error()
-  let _ = ffi.telemetry_detach(listener_id)
+  let _ = native.detach(listener_id)
   sinal.detach(attachment) |> should.equal(Ok(Nil))
 }
 

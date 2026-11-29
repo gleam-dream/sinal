@@ -1,8 +1,10 @@
 import gleam/dynamic
 import gleam/dynamic/decode
+import gleam/erlang/atom
 import gleam/erlang/process
 import gleam/int
 import gleam/io
+import gleam/list
 import sinal
 import sinal/fields
 import sinal/forwarder
@@ -42,6 +44,9 @@ pub fn main() {
   bench_span()
   bench_unrouted()
   bench_unlisted_enum()
+  bench_fanout()
+  bench_concurrent()
+  bench_attach_detach()
 
   io.println(
     "================================================================================",
@@ -324,5 +329,107 @@ fn bench_unlisted_enum() {
     <> " ns/op for a listed value, "
     <> int.to_string(unlisted_nanos / samples)
     <> " ns/op for an unlisted value\n",
+  )
+}
+
+@external(erlang, "subscriber_table_test_ffi", "attach_native_noops")
+fn attach_native_noops(name: List(String), count: Int) -> Nil
+
+@external(erlang, "subscriber_table_test_ffi", "detach_native_noops")
+fn detach_native_noops(name: List(String), count: Int) -> Nil
+
+@external(erlang, "subscriber_table_test_ffi", "emit_native")
+fn emit_native(name: List(atom.Atom)) -> Nil
+
+@external(erlang, "subscriber_table_test_ffi", "concurrent_emits")
+fn concurrent_emits(emit: fn() -> Nil, duration_ms: Int) -> #(Int, Int)
+
+fn time_loop(samples: Int, action: fn(Int) -> Nil) -> Int {
+  loop_n(samples / 5, action)
+  let start_t = monotonic_nanos()
+  loop_n(samples, action)
+  { monotonic_nanos() - start_t } / samples
+}
+
+// Emission to K typed no-op subscribers of one event, beside K raw native
+// no-op handlers of another event emitted with `telemetry:execute`.
+fn bench_fanout() {
+  io.println(
+    "7. Fan-out: emit to K typed sinal subscribers vs K raw native handlers:",
+  )
+  list.each([1, 10, 100], fn(k) {
+    let suffix = int.to_string(k)
+    let name = ["bench", "fanout_" <> suffix]
+    let native_name = ["bench", "native_fanout_" <> suffix]
+    let ev = sinal.event(name, fields.int("value"), fields.empty())
+    let attachments =
+      list.map(list.repeat(Nil, k), fn(_) {
+        sinal.observe(ev, fn(_, _) { Nil })
+      })
+    attach_native_noops(native_name, k)
+    let samples = 200_000 / k
+    let sinal_ns = time_loop(samples, fn(i) { sinal.emit(ev, i, Nil) })
+    let native_atoms = list.map(native_name, atom.create)
+    let native_ns = time_loop(samples, fn(_) { emit_native(native_atoms) })
+    list.each(attachments, fn(attachment) {
+      let _ = sinal.detach(attachment)
+      Nil
+    })
+    detach_native_noops(native_name, k)
+    io.println(
+      "   K="
+      <> suffix
+      <> ": sinal "
+      <> int.to_string(sinal_ns)
+      <> " ns/op, raw native "
+      <> int.to_string(native_ns)
+      <> " ns/op ("
+      <> int.to_string(samples)
+      <> " iterations)",
+    )
+  })
+  io.println("")
+}
+
+// One emitter per scheduler emits for 500 ms to 10 typed subscribers.
+fn bench_concurrent() {
+  let name = ["bench", "concurrent"]
+  let ev = sinal.event(name, fields.int("value"), fields.empty())
+  let attachments =
+    list.map(list.repeat(Nil, 10), fn(_) { sinal.observe(ev, fn(_, _) { Nil }) })
+  let #(emitters, emits) =
+    concurrent_emits(fn() { sinal.emit(ev, 1, Nil) }, 500)
+  list.each(attachments, fn(attachment) {
+    let _ = sinal.detach(attachment)
+    Nil
+  })
+  io.println(
+    "8. Concurrent emission to 10 typed subscribers, one emitter per scheduler:",
+  )
+  io.println(
+    "   Emitters:   "
+    <> int.to_string(emitters)
+    <> ", 500 ms\n   Throughput: "
+    <> int.to_string(emits * 2)
+    <> " emits/sec\n",
+  )
+}
+
+// One process attaches and detaches a typed subscriber of an event that
+// already has another subscriber.
+fn bench_attach_detach() {
+  let ev = sinal.event(["bench", "churn"], fields.int("value"), fields.empty())
+  let keep = sinal.observe(ev, fn(_, _) { Nil })
+  let ns =
+    time_loop(10_000, fn(_) {
+      let _ = sinal.detach(sinal.observe(ev, fn(_, _) { Nil }))
+      Nil
+    })
+  let _ = sinal.detach(keep)
+  io.println("9. Attach and detach one typed subscriber of a subscribed event:")
+  io.println(
+    "   Latency:    "
+    <> int.to_string(ns)
+    <> " ns per attach and detach (10000 iterations)\n",
   )
 }

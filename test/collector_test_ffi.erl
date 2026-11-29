@@ -19,10 +19,10 @@ await_restart(Supervisor, Child) ->
         {error, nil}
     end.
 
-%% How many handlers are attached to exactly this event name.
+%% How many sinal subscriptions observe exactly this event name.
 handler_count(Name) ->
     EventName = [binary_to_atom(Segment) || Segment <- Name],
-    length([H || #{event_name := E} = H <- telemetry:list_handlers(EventName), E =:= EventName]).
+    length([R || {_, Names, _} = R <- sinal_subscribers_ffi:registrations(), lists:member(EventName, Names)]).
 
 %% Stops the supervisor's only child, the collector.
 terminate_child(Supervisor) ->

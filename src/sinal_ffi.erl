@@ -6,11 +6,8 @@
     map_lookup/2,
     is_native_map/1,
     is_missing_marker/1,
-    telemetry_attach_many/5,
     new_token/0,
-    telemetry_detach/1,
     telemetry_execute/3,
-    handle/4,
     raise_callback_failure/1,
     span/4,
     convert_native_time/2,
@@ -69,51 +66,9 @@ is_missing_marker(nil) -> true;
 is_missing_marker(undefined) -> true;
 is_missing_marker(_) -> false.
 
-%% Every handler is attached as this exported function, with its owner,
-%% the token of its registration and the typed Gleam callback as its
-%% config. An exported capture keeps telemetry on its fast path and stops
-%% it from logging a "local function" warning for each attachment. The
-%% native handler table is the record of every registration: the janitor
-%% reads owners and tokens back from it (sinal_janitor_ffi).
-handle(EventName, Measurements, Metadata, {sinal_owner, _Owner, _Token, Callback}) ->
-    Callback(EventName, Measurements, Metadata).
-
 %% A token that names one registration: no other attach gets the same one.
 new_token() ->
     make_ref().
-
-telemetry_attach_many(HandlerId, EventNames, Owner, Token, Callback) ->
-    ensure_telemetry_started(),
-    Config = {sinal_owner, Owner, Token, Callback},
-    case telemetry:attach_many(HandlerId, EventNames, fun ?MODULE:handle/4, Config) of
-        ok -> {ok, nil};
-        {error, already_exists} -> {error, nil}
-    end.
-
-%% The handler table process is registered under its module name. When it is
-%% missing, start the telemetry application (and anything it needs) instead
-%% of letting the attach call exit with noproc.
-ensure_telemetry_started() ->
-    case whereis(telemetry_handler_table) of
-        undefined ->
-            case application:ensure_all_started(telemetry) of
-                {ok, _} -> ok;
-                {error, Reason} -> erlang:error({sinal_telemetry_not_started, Reason})
-            end;
-        _ ->
-            ok
-    end.
-
-telemetry_detach(HandlerId) ->
-    case whereis(telemetry_handler_table) of
-        undefined ->
-            {error, nil};
-        _ ->
-            case telemetry:detach(HandlerId) of
-                ok -> {ok, nil};
-                {error, not_found} -> {error, nil}
-            end
-    end.
 
 telemetry_execute(EventName, Measurements, Metadata) ->
     telemetry:execute(EventName, Measurements, Metadata),

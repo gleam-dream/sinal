@@ -56,8 +56,8 @@
 ////   position in the list, so a restarted collector takes the ids over
 ////   from the incarnation it replaces and no occurrence is recorded twice.
 ////   An id held by another live process fails the start with `InitFailed`
-////   and leaves no source attached. A handler that telemetry removed after
-////   its function raised is attached again by the next restart.
+////   and leaves no source attached. A handler that Sinal removed after its
+////   function raised is attached again by the next restart.
 //// - **One name, one table.** The table's name is the collector's process
 ////   name in the ETS namespace; a pre-existing ETS table of that name, or
 ////   a capacity below 1, makes the start fail with `InitFailed`. Create
@@ -124,8 +124,8 @@ pub fn with_capacity(
 /// Turns each occurrence of `event` into one entry.
 ///
 /// `to_entry` runs in the process that runs the handler, on every
-/// occurrence, so keep it short and total: when it raises, telemetry
-/// removes the handler. A native map that does not decode skips that
+/// occurrence, so keep it short and total: when it raises, Sinal removes
+/// the handler. A native map that does not decode skips that
 /// occurrence, as `sinal.subscription` describes.
 pub fn source(
   event: Event(m, d),
