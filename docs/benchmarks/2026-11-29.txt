@@ -1,0 +1,111 @@
+# Run A: this change (feat/subscriber-table at 7d68354)
+  Compiling sinal
+   Compiled in 0.18s
+    Running benchmark.main
+================================================================================
+Sinal Baseline Microbenchmarks
+Erlang/OTP Release: 29
+Target: BEAM Native (direct :telemetry binding)
+================================================================================
+1. Zero-handler emission (sinal.emit with no attached handlers):
+   Samples:    50000 iterations (warmup: 10000)
+   Total time: 3 ms
+   Latency:    62 ns/op
+   Throughput: 15961905 ops/sec
+
+2. Synchronous emission with 1 typed handler (sinal.emit + decode):
+   Samples:    50000 iterations (warmup: 10000)
+   Total time: 15 ms
+   Latency:    303 ns/op
+   Throughput: 3300221 ops/sec
+
+3. Pure typed field encoding + decoding (fields.encode + decode):
+   Samples:    50000 iterations (warmup: 10000)
+   Total time: 5 ms
+   Latency:    103 ns/op
+   Throughput: 9665647 ops/sec
+
+4. Native span execution (span.run with start + stop events):
+   Samples:    20000 iterations (warmup: 5000)
+   Total time: 5 ms
+   Latency:    290 ns/op
+   Throughput: 3441698 ops/sec
+
+5. Route lookup (sinal.emit, three-segment name, no handlers, not routed):
+   Samples:    50000 iterations (warmup: 10000)
+   Latency:    64 ns/op with no routes, 68 ns/op with one route on another prefix
+
+6. Diagnostic path (sinal.emit of an enum value, no handlers, default logger):
+   Samples:    20000 iterations (warmup: 10000)
+   Latency:    69 ns/op for a listed value, 272 ns/op for an unlisted value
+
+7. Fan-out: emit to K typed sinal subscribers vs K raw native handlers:
+   K=1: sinal 314 ns/op, raw native 59 ns/op (200000 iterations)
+   K=10: sinal 1978 ns/op, raw native 290 ns/op (20000 iterations)
+   K=100: sinal 18204 ns/op, raw native 3097 ns/op (2000 iterations)
+
+8. Concurrent emission to 10 typed subscribers, one emitter per scheduler:
+   Emitters:   10, 500 ms
+   Throughput: 2880128 emits/sec
+
+9. Attach and detach one typed subscriber of a subscribed event:
+   Latency:    1352 ns per attach and detach (10000 iterations)
+
+================================================================================
+Baseline benchmarks complete.
+
+# Run B: main (d00541b) with the same test/benchmark.gleam and test/subscriber_table_test_ffi.erl
+  Compiling sinal
+   Compiled in 0.18s
+    Running benchmark.main
+================================================================================
+Sinal Baseline Microbenchmarks
+Erlang/OTP Release: 29
+Target: BEAM Native (direct :telemetry binding)
+================================================================================
+1. Zero-handler emission (sinal.emit with no attached handlers):
+   Samples:    50000 iterations (warmup: 10000)
+   Total time: 3 ms
+   Latency:    61 ns/op
+   Throughput: 16365272 ops/sec
+
+2. Synchronous emission with 1 typed handler (sinal.emit + decode):
+   Samples:    50000 iterations (warmup: 10000)
+   Total time: 11 ms
+   Latency:    232 ns/op
+   Throughput: 4305844 ops/sec
+
+3. Pure typed field encoding + decoding (fields.encode + decode):
+   Samples:    50000 iterations (warmup: 10000)
+   Total time: 5 ms
+   Latency:    103 ns/op
+   Throughput: 9668686 ops/sec
+
+4. Native span execution (span.run with start + stop events):
+   Samples:    20000 iterations (warmup: 5000)
+   Total time: 5 ms
+   Latency:    284 ns/op
+   Throughput: 3516715 ops/sec
+
+5. Route lookup (sinal.emit, three-segment name, no handlers, not routed):
+   Samples:    50000 iterations (warmup: 10000)
+   Latency:    57 ns/op with no routes, 63 ns/op with one route on another prefix
+
+6. Diagnostic path (sinal.emit of an enum value, no handlers, default logger):
+   Samples:    20000 iterations (warmup: 10000)
+   Latency:    63 ns/op for a listed value, 263 ns/op for an unlisted value
+
+7. Fan-out: emit to K typed sinal subscribers vs K raw native handlers:
+   K=1: sinal 243 ns/op, raw native 56 ns/op (200000 iterations)
+   K=10: sinal 1824 ns/op, raw native 297 ns/op (20000 iterations)
+   K=100: sinal 18730 ns/op, raw native 2996 ns/op (2000 iterations)
+
+8. Concurrent emission to 10 typed subscribers, one emitter per scheduler:
+   Emitters:   10, 500 ms
+   Throughput: 3212416 emits/sec
+
+9. Attach and detach one typed subscriber of a subscribed event:
+   Latency:    8211 ns per attach and detach (10000 iterations)
+
+================================================================================
+Baseline benchmarks complete.

@@ -11,11 +11,10 @@
     #invariant(title: "Typed handlers receive decoded declared values", enforcement: "mechanism")[Both maps must decode through the selected event before its typed callback runs. A malformed map is never passed as a partially decoded application value.]
     #invariant(title: "Work exceptions retain their original identity", enforcement: "mechanism")[A catchable work error, exit or throw retains class, reason and stacktrace through scoped cleanup and native span execution. Cleanup reporting cannot replace a work exception.]
     #invariant(title: "Atom-producing definitions come from trusted source", enforcement: "convention")[Event names, route prefixes and field keys must be source definitions (see #term("term-source-definition")). Grammar checks reject invalid spelling but cannot prove trust or bound the number of valid names.]
-    #principle(title: "Preserve native ownership at the observation boundary")[The native registry owns handler selection and inline execution. Sinal supplies typed definitions and explicit application-selected isolation.]
+    #principle(title: "Own subscriptions; keep native names, maps and inline execution")[Sinal owns its subscriptions in its own #term("term-subscriber-table"), so their lifetime is decided by structures Sinal controls. Native telemetry still selects one #term("term-bridge") per event name and runs it inline in the emitting process, and Erlang and Elixir code still sees native names and maps (#adr(20)).]
   ])
 
   #pending-ledger(
-    pending-entry(title: "Recover an attachment after an uncertain native call", kind: "ruling", since: "2026-10-06")[Known limit, to be removed by the redesign that moves subscriptions into a Sinal-owned table behind one native handler per event name. Native registry calls can raise or time out after their result becomes uncertain. A scope can clean up only registrations whose acquisition returned a handle, and automatic identifiers stay hidden from the caller when acquisition raises. Each registration carries a token that its attachment names, so a detach through Sinal does not remove another Sinal registration. The token check and the native detach are separate calls, so native code that replaces the handler between them can have its replacement removed, and native code that detaches or reuses the identifier directly bypasses the check. The caller's wait for the janitor has no deadline and leaves no uncertain outcome (#adr(16)). Three gaps remain in the janitor's own native calls. Its install can time out and raise after the insert is queued: the janitor returns the captured exception without monitoring the owner or detaching the token, and the caller re-raises it, so a late-applied handler stays attached, and a retry under the same identifier is refused while the owner is alive; after the owner exits, a retry takes the identifier over. Monitoring the owner does not remove that handler. The janitor attempts to remove it when the owner exits while monitored, for another registration or after a janitor restart; native code can also detach it by identifier, and telemetry removes it if it fails. And when the handler table server does not answer the janitor's read on an owner's exit, an insert still queued there is not seen, so that handler can outlive its owner. And a detach on an owner's exit that raises after its outcome became uncertain is not retried, because the janitor then stops monitoring the owner, so that handler can stay attached. A janitor restart or a takeover of a stable identifier makes another cleanup attempt, which can raise in the same way. No recovery contract for these native calls is specified.],
     pending-entry(title: "Trace parentage and propagation requirements", kind: "ruling", since: "2026-10-06", adr: [#adr(7)])[A correlation can carry a trace identifier, but neither it nor a native span context carries parent-child semantics. Causation fields and OpenTelemetry propagation remain requirements to settle when a tracing adapter is designed.],
   )
 
@@ -70,14 +69,14 @@
         #relates(cardinality: "1 : n")[Defines arbitrarily many independent invocations.]
       ]
     ]
-    #subsection(title: "Registration lifetime")[Native registration owns this lifecycle. An attachment's handle does not mutate when native telemetry removes its registration; its status is observed by lookup and detach.
+    #subsection(title: "Registration lifetime")[The subscriber table owns this lifecycle. An attachment's handle does not mutate when Sinal removes its registration; its status is observed by `handlers` and detach.
       #state-type(id: "attachment-status", title: "Registration status", variants: ("vacant", "attached", "detached", "failed"))
-      #entity(id: "attachment", title: "Attachment", description: [A handle to one native handler identifier.], kind: "entity", owner: "Native registry", lifecycle: "stateful", domain: "Typed telemetry", tint: accent)[
-        #attribute(name: "Identifier", type: "Node-local native handler identifier", provenance: "derived")[Derived at successful installation, or taken from the caller's stable identity.]
+      #entity(id: "attachment", title: "Attachment", description: [A handle to one registration in the subscriber table.], kind: "entity", owner: "Subscriber table", lifecycle: "stateful", domain: "Typed telemetry", tint: accent)[
+        #attribute(name: "Identifier", type: "Node-local handler identifier", provenance: "derived")[Derived at successful installation, or taken from the caller's stable identity.]
         #attribute(id: "status", name: "Status", type: "Registration status", provenance: "observed", state-type: "attachment-status", state-machine: "attachment-lifecycle")[The current registry relationship; it is not cached authority inside the handle.]
         #relates(cardinality: "n : 1")[Installs one subscription description.]
       ]
-      #state-machine(id: "attachment-lifecycle", subject: "attachment", state-field: "status", state-type: "attachment-status", title: "Native registration transitions", accent: accent, states: ("vacant", "attached", "detached", "failed"), initial: "vacant", accepting: ("detached", "failed"), transitions: (("vacant", "attached", "successful attach"), ("attached", "attached", "malformed occurrence skipped"), ("attached", "detached", "detach, owner exit or registry shutdown"), ("attached", "failed", "handler failure removes registration")), caption: [A duplicate stable identifier refuses a new acquisition and leaves the existing registration unchanged. Reusing an identifier creates a new registration with a new token; a stale handle cannot detach that replacement.])
+      #state-machine(id: "attachment-lifecycle", subject: "attachment", state-field: "status", state-type: "attachment-status", title: "Registration transitions", accent: accent, states: ("vacant", "attached", "detached", "failed"), initial: "vacant", accepting: ("detached", "failed"), transitions: (("vacant", "attached", "successful attach"), ("attached", "attached", "malformed occurrence skipped"), ("attached", "detached", "detach, owner exit or sinal application stop"), ("attached", "failed", "handler failure removes registration")), caption: [A duplicate stable identifier refuses a new acquisition and leaves the existing registration unchanged. Reusing an identifier creates a new registration with a new token; a stale handle cannot detach that replacement.])
     ]
     #subsection(title: "Scope lifetime")[A scope owns only attachments whose acquisitions completed successfully. A typed refusal skips work; a catchable exception leaves through cleanup and re-raise.
       #state-type(id: "scope-status", title: "Scope status", variants: ("acquiring", "working", "cleaning", "completed", "refused", "raised"))
@@ -105,6 +104,7 @@
         [FieldError], [NotAMap; MissingField(key); InvalidField(key, decoder errors). First failure follows declaration order.],
         [AttachError], [AlreadyExists(id). Unexpected native availability, startup or call exceptions are not folded into this sum.],
         [HandlerFailure(e)], [MalformedMeasurements; MalformedMetadata; HandlerReturned(e). Error values remain caller-owned.],
+        [Handler], [A listed registration: its stable identifier or label, its events and its owner. Read by label.],
         [CleanupFailure], [AlreadyDetached; DetachCrashed(description). Scope cleanup retains the failing zero-based plan index.],
         [SubscriptionScopeError], [SubscriptionAttachFailed(index, attach error, rollback failures). Work never ran.],
         [SubscriptionCompletion(a)], [The normal work value and reverse-cleanup failure list. A value of Result.Error is still a normal work value.],
@@ -114,7 +114,7 @@
         [ExceptionKind and TimeUnit], [Error/Exit/Throw classify native exceptions; Native/Nanosecond/Microsecond/Millisecond/Second select conversion units.],
       ))
       #points(
-        [There is no stored business aggregate, journaled command, persisted lifecycle or transactional event stream. Observations are transient occurrences; the native registry is node-local runtime state.],
+        [There is no stored business aggregate, journaled command, persisted lifecycle or transactional event stream. Observations are transient occurrences; the subscriber table and the native bridges are node-local runtime state.],
       )
     ]
   ])
@@ -195,18 +195,18 @@
     ]
     #notes(title: "Implementation and behavioral evidence")[#lnk("../../../src/sinal/fields.gleam")[Fields], #lnk("../../../src/sinal/internal/name.gleam")[name admission], #lnk("../../../src/sinal/internal/emit.gleam")[emit diagnostics], #lnk("../../../test/sinal_test.gleam")[codec tests] and #lnk("../../../test/decode_failure_test.gleam")[enum completeness tests] own the current executable boundary.]
   ])
-  #section(title: "Native dispatch and registration", lead: "The native registry selects callbacks; Sinal selects and decodes their typed definition.", body: [
+  #section(title: "Native dispatch and registration", lead: "Native telemetry selects one bridge per event; the bridge selects Sinal's subscribers and decodes their typed definition.", body: [
     #answers(title: "Native dispatch contracts", accent: accent,
       responsibility: [Translate typed values to native maps and bind selected definitions to installed callbacks.],
-      interface: [`emit`, `observe`, `observe_labelled`, `subscription`, `handler`, `with_label`, `with_id`, `attach`, `detach`, `diagnostics` and failure descriptions.],
-      interactions: [The native telemetry registry runs exported sinal_ffi:handle/4 with `{sinal_owner, Owner, Token, Callback}` as configuration; the janitor installs and detaches every registration. Routes optionally change the dispatch process.],
-      invariants: [Selected event names are distinct inside one handler; one native identifier names one registration at a time; measurement decoding precedes metadata decoding and handler invocation.],
-      failure: [Malformed input skips one invocation; returned handler error or callback exception removes the whole registration; native call failures can raise beyond AttachError.],
+      interface: [`emit`, `observe`, `observe_labelled`, `subscription`, `handler`, `with_label`, `with_id`, `attach`, `detach`, `handlers`, `diagnostics` and failure descriptions.],
+      interactions: [Native telemetry runs the exported bridge function for each event name that has a bridge, with no configuration; the bridge reads that event's rows from the subscriber table by its name. Attach and detach run in the caller against Sinal's tables. Routes optionally change the dispatch process.],
+      invariants: [Selected event names are distinct inside one handler; one identifier names one registration at a time; a subscription runs only while its owner is alive; measurement decoding precedes metadata decoding and handler invocation.],
+      failure: [Malformed input skips one invocation; returned handler error or callback exception removes the whole registration; only a new event name's bridge attach can raise beyond AttachError, and it leaves no registration.],
     )
     #subsection(title: "Emission authority and inline execution")[
       #points(
-        [`sinal.emit` encodes measurements and metadata before looking up the longest matching route. With no route, native execute invokes selected handlers in the current producer process before returning Nil; #adr(1) records native ownership.],
-        [A slow or blocked handler delays the producer without a Sinal deadline. Different producer processes may concurrently invoke the same handler, and the native registry supplies no order between handlers selected for one occurrence.],
+        [`sinal.emit` encodes measurements and metadata before looking up the longest matching route. With no route, native execute runs the event's bridge, and the bridge runs its subscribers, in the current producer process before returning Nil; #adr(1) records why dispatch stays inline and native, and #adr(20) why the bridge sits between.],
+        [A slow or blocked handler delays the producer without a Sinal deadline. Different producer processes may concurrently invoke the same handler, and neither the bridge nor native telemetry supplies an order between handlers selected for one occurrence.],
         [The callback sees the native execution process as its `self()`. Process-dictionary state is whatever exists in that process; forwarding does not copy producer-local context, so work identity must travel as an explicit metadata field.],
         [Handler failure isolation covers catchable callback error, exit and throw. Arbitrary linked-process exits, untrappable kill, custom encoder exceptions or VM termination can still terminate the current process; a callback's failure isolation is not a guarantee against every action a handler can perform.],
       )
@@ -225,8 +225,8 @@
         [`observe` is the common infallible one-event path with a fresh identifier and coalesced diagnostic reporting for decode failures. `observe_labelled` adds a readable label without requiring label uniqueness or a typed attach result.],
         [`subscription` describes the same infallible callback without installing it. `handler` describes one fallible callback and failure observer for a nonempty list of same-shaped events; it returns the selected descriptor to both callbacks and refuses repeated names as definition bugs.],
         [Different measurement or metadata shapes belong in separate subscriptions. Their callbacks remain typed before the opaque Subscription values are grouped into a heterogeneous plan.],
-        [Fresh native identity is `{sinal_handler, N}` or `{sinal_handler, Label, N}`, where N comes from a node-local positive unique integer. Labels accept arbitrary strings, create no atoms, and are diagnostic names rather than collision keys.],
-        [`with_id` replaces the complete native identity with the supplied nonempty string. A duplicate returns AlreadyExists(id); a stable identity can be detached by raw native code, and labels do not decorate that stable identity.],
+        [Fresh identity is `{sinal_handler, N}` or `{sinal_handler, Label, N}`, where N comes from a node-local positive unique integer. Labels accept arbitrary strings, create no atoms, and are diagnostic names rather than collision keys.],
+        [`with_id` replaces the complete identity with the supplied nonempty string. A duplicate held by a live owner returns AlreadyExists(id), and labels do not decorate that stable identity. Identities are Sinal's, not native handler identifiers: raw native code cannot detach a subscription, and `handlers` lists each registration's stable identity or label, events and owner.],
       )
       #behavior(title: "A duplicate stable identifier preserves the incumbent", area: "Native dispatch and registration", level: "boundary")[
         #given[the subscription's chosen identifier is already in use]
@@ -255,43 +255,58 @@
     ]
     #subsection(title: "Decode failure, handler error and callback exception")[
       #md-table(3, (
-        [Outcome], [Typed observer], [Native consequence],
+        [Outcome], [Typed observer], [Registration consequence],
         [Measurements fail to decode], [MalformedMeasurements; metadata decode and run are skipped], [Registration stays if failure observer returns.],
         [Metadata fails to decode], [MalformedMetadata; run is skipped], [Registration stays if failure observer returns.],
         [Run returns Ok], [No failure notification], [Registration remains.],
-        [Run returns Error(e)], [HandlerReturned(e), then adapter raises], [Entire registration removed; native failure occurrence emitted.],
-        [Run or failure observer raises], [Unexpected exception does not enter the caller's e], [Entire registration removed; native failure occurrence emitted.],
+        [Run returns Error(e)], [HandlerReturned(e), then adapter raises], [Entire registration removed; Sinal failure occurrence emitted.],
+        [Run or failure observer raises], [Unexpected exception does not enter the caller's e], [Entire registration removed; Sinal failure occurrence emitted.],
       ))
       #points(
-        [The ordinary subscription reports a decode failure as a coalesced diagnostic and retains the registration. A custom failure observer that raises converts even a malformed-data path into native callback failure; #adr(4) records the retained-handler rule.],
+        [The ordinary subscription reports a decode failure as a coalesced diagnostic and retains the registration. A custom failure observer that raises converts even a malformed-data path into callback failure; #adr(4) records the retained-handler rule.],
         [A multi-event registration fails as one identity. Failure during one selected event removes it from every selected event, while an unrelated registration continues to receive occurrences.],
-        [Native `[telemetry, handler, failure]` metadata includes the triggering name, native handler identifier, callback configuration, exception class, reason and stacktrace. The configuration is `{sinal_owner, Owner, Token, Callback}`, whose callback is the typed closure, so captured application values are visible to native failure observers and handler-table introspection.],
-        [Opaque Subscription and Attachment types do not make captured data secret from native code. Applications must avoid capturing credentials or other sensitive data they cannot expose to installed native observers; Sinal does not redact that native configuration.],
+        [The bridge catches the failure, removes the registration and emits `[sinal, handler, failure]` through native telemetry, with the measurements and metadata of telemetry's own failure occurrence except the handler configuration: the triggering name, handler identifier, exception class, reason and stacktrace. It also logs one error. The bridge itself never raises, so native telemetry never detaches it and the event's other subscribers keep receiving.],
+        [Opaque Subscription and Attachment types do not make captured data secret from native code. The subscriber table is public, so any process can read the typed closures in it; applications must avoid capturing credentials or other sensitive data they cannot expose to native code, and Sinal does not redact them.],
       )
       #behavior(title: "Malformed data skips one callback invocation", area: "Native dispatch and registration", level: "boundary")[
         #given[one selected occurrence has malformed measurements or metadata]
         #given[the failure observer returns normally]
-        #when[the native registration receives the occurrence]
+        #when[the registration receives the occurrence]
         #then[the typed work callback does not run for that occurrence]
         #then[the failure observer receives the classified decode failure and selected event]
         #then[later compatible occurrences can still reach the registration]
       ]
       #behavior(title: "A failed handler removes its whole registration", area: "Native dispatch and registration", level: "boundary")[
         #given[a selected typed handler returns an error or its callback raises]
-        #when[native dispatch handles that failure]
+        #when[the bridge handles that failure]
         #then[the registration is removed from every selected event]
-        #then[native failure observers receive the identifier, configuration and exception evidence]
+        #then[observers of `[sinal, handler, failure]` receive the identifier and exception evidence]
+        #then[the event's other registrations keep receiving occurrences]
       ]
     ]
-    #subsection(title: "Startup, detach and registry races")[
+    #subsection(title: "Subscriber table and bridges")[
       #points(
-        [Attach checks the native handler-table process and starts the telemetry application through ensure_all_started when absent. Application-start failure raises a BEAM error; it is not AlreadyExists, and no standalone Sinal registry is created.],
-        [Emit does not start telemetry. With no running native registry it reaches no handler; detach returns Error(Nil) when the registry or identifier is absent.],
-        [Native attach and detach use the registry's ordinary synchronous call timeout, documented as 5,000 ms for the oracle. Registry death or a call timeout can raise, and a call whose reply is not received may have an uncertain mutation outcome.],
-        [Detach removes future selection by identifier but does not wait for an already selected callback. A second detach reports absence rather than idempotent success.],
-        [Handles are copyable. Native removal has no compare-and-delete, so detach runs in the janitor and removes an identifier only while its native configuration carries the handle's token: a stale handle returns Error(Nil) and leaves a registration that reuses its identifier attached.],
-        [Native `telemetry.persist/0` is available to Erlang/Elixir or a caller FFI and preserves registrations across its storage migration. Sinal intentionally exposes no additional persist wrapper or private introspection registry.],
+        [A #term("term-subscription") is installed as one row per selected event in the #term("term-subscriber-table"), keyed by event name, and one reservation of its identifier in a separate table keyed by identifier. Each row names the registration's identifier, token, owner and typed callback. Both are public named ETS tables that a #term("term-holder") owns, with Sinal's application supervisor as heir, so a holder exit loses no subscription.],
+        [Native telemetry holds one #term("term-bridge") per exact event name that has ever had a subscriber, under the identifier `{sinal_bridge, EventName}`, with an exported function and no configuration. The bridge reads the event's rows by the table's name, skips every row whose owner is not alive, runs each callback and catches what it raises. No table identifier is put in a native configuration or closure: a captured table identifier measured about three times slower under concurrent emitters than a lookup by name.],
+        [Attach runs in the caller. It reserves the identifier, makes sure every selected event has its bridge, then inserts the rows. Reading the native table for an existing bridge needs no call to telemetry's handler table server, so only the first attach to an event name makes a native call. When that call raises, as when the server does not answer within its 5,000 ms call timeout, the attach releases the reservation and re-raises: no row was inserted, so the failed attach never runs, and a retry under the same identifier attaches. A bridge that lands after such a failure has no row to run.],
+        [Detach also runs in the caller. It deletes the registration's rows, then its reservation only while the reservation still names the handle's token, so a stale handle returns Error(Nil) and cannot detach a registration that reuses the identifier, and of two concurrent detaches of one attachment only one returns Ok. Removal deletes rows before the reservation, so an interrupted removal can leave a reservation without rows but never a row without its reservation.],
+        [Detach removes future selection but does not wait for an already selected callback. A second detach reports absence rather than idempotent success.],
+        [Attach starts the `sinal` and `telemetry` applications through ensure_all_started when either is absent; a start failure raises a BEAM error, not AlreadyExists. Emit starts neither: without a bridge it reaches no subscriber. Stopping `telemetry` removes the bridges but not the subscriptions, which deliver again once the janitor's sweep or the next attach to their event attaches the bridge again. Stopping `sinal` deletes the tables, and the remaining bridges then reach nothing.],
+        [Bridges are never detached by Sinal, so native telemetry keeps one per event name that ever had a subscriber; event names come from source, so their number is bounded. Native `telemetry.persist/0` preserves bridges across its storage migration.],
       )
+      #behavior(title: "An attach to a bridged event needs no native call", area: "Native dispatch and registration", level: "boundary")[
+        #given[the event already has its bridge]
+        #given[native telemetry does not answer attach requests]
+        #when[a process attaches a subscription of that event]
+        #then[the attach returns at once and the subscription receives the next occurrence]
+      ]
+      #behavior(title: "A failed bridge attach leaves nothing", area: "Native dispatch and registration", level: "boundary")[
+        #given[the event has no bridge and native telemetry does not answer attach requests]
+        #when[a process attaches the first subscription of that event]
+        #then[the attach raises once the native call times out]
+        #then[the subscription is not listed and never runs, even after the bridge lands]
+        #then[an attach under the same identifier succeeds]
+      ]
       #behavior(title: "Detach leaves selected callbacks able to finish", area: "Native dispatch and registration", level: "boundary")[
         #given[another process already selected the callback]
         #when[the caller detaches its registration]
@@ -299,24 +314,24 @@
         #then[the selected callback may finish after detach returns]
       ]
     ]
-    #notes(title: "Implementation and behavioral evidence")[#lnk("../../../src/sinal.gleam")[Public dispatch and registration], #lnk("../../../src/sinal_ffi.erl")[native registry boundary], #lnk("../../../test/sinal_test.gleam")[native interoperability and failure tests] and #lnk("../../../test/sinal_telemetry_start_test.gleam")[fresh-VM startup test] describe this boundary without claiming unknown-call recovery.]
+    #notes(title: "Implementation and behavioral evidence")[#lnk("../../../src/sinal.gleam")[Public dispatch and registration], #lnk("../../../src/sinal_subscribers_ffi.erl")[subscriber table and bridge], #lnk("../../../test/sinal_test.gleam")[native interoperability and failure tests], #lnk("../../../test/subscriber_table_test.gleam")[fault-injection tests] and #lnk("../../../test/sinal_telemetry_start_test.gleam")[fresh-VM startup test] describe this boundary.]
   ])
   #section(title: "Subscription scopes", lead: "A scope retains work outcomes while making registration cleanup visible.", body: [
     #answers(title: "Scope ownership contracts", accent: accent,
       responsibility: [Acquire an ordered plan, run work only after complete acquisition, and attempt reverse cleanup.],
       interface: [`subscriptions`, `with_exception_cleanup_reporter`, `with_subscriptions`, indexed failure records and completion/error descriptions.],
-      interactions: [Native attach/detach supply effects; the Erlang scope shim captures all catchable exception classes and preserves re-raise evidence.],
+      interactions: [Attach and detach supply effects; the Erlang scope shim captures all catchable exception classes and preserves re-raise evidence.],
       invariants: [Every known successful acquisition receives a cleanup attempt on ordinary or catchable exit; cleanup never replaces the normal work value or original exception.],
-      failure: [Typed acquisition refusal returns an indexed error plus rollback failures; acquisition/work exception re-raises after cleaning known registrations; an exit signal that terminates the scope's process skips the scope's cleanup, and the janitor removes the registrations instead, within the limits in Pending updates.],
+      failure: [Typed acquisition refusal returns an indexed error plus rollback failures; acquisition/work exception re-raises after cleaning known registrations; an exit signal that terminates the scope's process skips the scope's cleanup, and the janitor removes the registrations instead.],
     )
     #subsection(title: "Acquisition, rollback and completion")[
       #points(
         [A SubscriptionPlan may be empty and combines subscriptions with unrelated caller measurement, metadata and error types. Its exceptional cleanup reporter defaults to a silent callback.],
         [Acquisition follows list order with zero-based indexes. Each successful attach adds a cleanup closure to the front of the acquired list, fixing reverse cleanup order without a later sort.],
         [A typed refusal detaches all preceding successful acquisitions and returns SubscriptionAttachFailed with the failing index, AlreadyExists and rollback failures. Work does not run, and no later plan entry is attempted.],
-        [If acquisition raises, the same rollback runs for known successful acquisitions before the original exception is re-raised. The failing attach itself may have an uncertain outcome, which is the unresolved recovery boundary in Pending updates.],
+        [If acquisition raises, the same rollback runs for known successful acquisitions before the original exception is re-raised. The failing attach itself leaves no registration and its identifier free.],
         [After ordinary work return, every acquired cleanup is attempted. SubscriptionCompletion retains the work result beside failures listed in reverse acquisition order; a returned business Error does not trigger exceptional cleanup.],
-        [AlreadyDetached means the native registration was absent when cleanup ran, including removal after handler failure. That absence meets the removal objective but remains a visible cleanup failure rather than certifying that the handler stayed attached during work.],
+        [AlreadyDetached means the registration was absent when cleanup ran, including removal after handler failure. That absence meets the removal objective but remains a visible cleanup failure rather than certifying that the handler stayed attached during work.],
       )
       #behavior(title: "A refused acquisition skips the scoped work", area: "Subscription scopes", level: "boundary")[
         #given[an earlier subset of the plan attached successfully]
@@ -338,7 +353,7 @@
         [A work or acquisition exception's cleanup failures reach the configured reporter because there is no completion result to return. A reporter exception is caught and discarded before re-raising the original work exception; #adr(5) records this outcome separation.],
         [Installation and removal are sequential rather than atomic. Concurrent emitters can see a partial registration set, and callbacks selected in another process can finish after scope exit.],
         [Captured resources must outlive independently executing callbacks, or applications must exclude concurrent emission during the scope. Scoped registration is suitable for explicit diagnostic/test lifetimes; it does not imply safe dynamic per-request subscriptions over a node-global event name.],
-        [There is no work deadline, cleanup deadline or cancellation token in the scope API. The scope's own cleanup runs in the calling process, so any exit signal that terminates that process (a linked process exiting, a supervisor shutdown, a kill) bypasses it, and the janitor detaches the registrations after the exit, within the limits in Pending updates; normal native-call limits and user callback behavior still determine blocking.],
+        [There is no work deadline, cleanup deadline or cancellation token in the scope API. The scope's own cleanup runs in the calling process, so any exit signal that terminates that process (a linked process exiting, a supervisor shutdown, a kill) bypasses it, and the registrations stop running at once and the janitor removes them after the exit; a new event name's bridge attach and user callback behavior still determine blocking.],
       )
       #behavior(title: "Cleanup reporting cannot replace a work exception", area: "Subscription scopes", level: "boundary")[
         #given[scoped work raises a catchable exception]
@@ -350,25 +365,23 @@
     ]
     #subsection(title: "Registration ownership")[
       #points(
-        [Cleanup that runs in the registering process cannot outlive that process. Every registration therefore has an #term("term-owner"), the process that attached it, and a #term("term-janitor") in Sinal's own OTP application installs the handler, monitors the owner and detaches the owner's handlers when the owner exits, whatever the exit reason; Pending updates records the cases where that detach can fail. #adr(16) records the choice.],
-        [The janitor performs installation, detach and owner cleanup in one process, so an owner's exit is handled after every installation that returned to the janitor, and a detach never interleaves with a takeover. An installation that timed out can still land after the owner's exit is handled; Pending updates records that limit. `attach` returns AlreadyExists while a live owner holds the identifier, and an installation exception is re-raised in the caller.],
-        [The native configuration of each handler names its owner and a token for its registration, so the native handler table is the one record of ownership; the janitor keeps only one monitor per owner. On an owner's exit it reads the table and detaches every handler whose configuration names that owner. A restarted janitor reads the owners back and monitors them again, so the owners that exited while no janitor ran are handled at once. Handlers attached by other libraries through native telemetry carry no Sinal owner and are left alone.],
-        [Before each read the janitor makes one synchronous call to the native handler table's server, so inserts queued before the read, such as one from a janitor that exited while waiting for it, are applied first. When that call does not complete, the read can miss a queued insert, the limit recorded in Pending updates.],
-        [An attachment names its registration by token. Detach removes the identifier only while that token is in its native configuration, so a stale handle cannot detach a registration that reuses the identifier, and an owner's exit removes only the registrations that name it. A stable identifier still held by an owner that has exited passes to the next owner that attaches it.],
-        [A registration starts the `sinal` application when it is not running. Registration waits for the janitor's answer with no deadline, monitoring the janitor, so a request the janitor can still apply never outlives the caller's outcome and `with_subscriptions` rollback removes every registration it acquired. When the janitor exits before answering, registration detaches the registration its token names, if the janitor installed it, and panics. A detach whose janitor exits is repeated with the successor; the token makes it safe to repeat.],
-        [Removal follows the owner's exit without being synchronous with it: an emitter can select the handler in between, and a selected callback finishes.],
+        [Cleanup that runs in the registering process cannot outlive that process. Every registration therefore has an #term("term-owner"), the process that attached it, and it never outlives that owner: the bridge runs a row only while its owner is alive, and a #term("term-janitor") in Sinal's own OTP application monitors each owner and deletes the owner's rows and reservations when the owner exits, whatever the exit reason. #adr(16) records why every registration has an owner, and #adr(20) why the record of ownership is Sinal's own table.],
+        [Owner cleanup touches only Sinal's tables, so it completes while telemetry's handler table server is stuck. After inserting its rows, attach asks the janitor to monitor the owner; it does not wait for an answer, and a janitor that is slow or restarting delays only the removal of rows that no longer run.],
+        [The tables are the one record of ownership; the janitor keeps only one monitor per owner. A restarted janitor reads the owners back from the tables and monitors them again, so the owners that exited while no janitor ran are handled at once. A periodic sweep deletes the rows and reservations of owners that are not alive, monitors any owner it does not, and attaches again any missing bridge from a separate process, so a bridge that foreign code detached delivers again and a stuck handler table server never blocks the janitor. Handlers attached by other libraries through native telemetry are not in Sinal's tables and are left alone.],
+        [A stable identifier still held by an owner that is not alive passes to the next owner that attaches it: the attach removes the old registration by its token and reserves the identifier, so a supervisor restart of a process that attaches under a stable identifier does not depend on the order of the old owner's exit and the new attach. An owner's exit removes only the registrations that name it.],
+        [A callback that another process selected before its owner exited can still finish.],
       )
       #behavior(title: "An owner's exit removes its registrations", area: "Subscription scopes", level: "boundary")[
         #given[a process attached a registration]
         #when[the process exits for any reason, including an exit signal it could not catch]
-        #then[the janitor detaches the registration, unless that detach raises (see Pending updates)]
-        #then[once it is detached, later occurrences do not reach its handler]
+        #then[later occurrences do not reach its handler, even before the janitor removes it]
+        #then[the janitor removes the registration, even while native telemetry does not answer]
       ]
-      #behavior(title: "A janitor restart loses no owner", area: "Subscription scopes", level: "boundary")[
-        #given[the janitor exits while owners hold registrations]
+      #behavior(title: "A janitor or holder restart loses no registration", area: "Subscription scopes", level: "boundary")[
+        #given[the janitor or the holder exits while owners hold registrations]
         #when[an owner exits before the janitor is restarted]
-        #then[the restarted janitor detaches that owner's registrations]
-        #then[it still detaches the registrations of the other owners when they exit]
+        #then[the restarted janitor removes that owner's registrations]
+        #then[the registrations of live owners keep delivering]
       ]
       #behavior(title: "Detach ends the owner binding", area: "Subscription scopes", level: "boundary")[
         #given[a registration was detached by its attachment]
@@ -376,7 +389,7 @@
         #then[a registration that reuses the identifier stays attached]
       ]
     ]
-    #notes(title: "Implementation and behavioral evidence")[#lnk("../../../src/sinal/internal/janitor.gleam")[Janitor process], #lnk("../../../test/owner_test.gleam")[owner exit tests], #lnk("../../../src/sinal.gleam")[Subscription acquisition], #lnk("../../../src/sinal_scope_ffi.erl")[exception and cleanup shim], #lnk("../../../test/api_control_test.gleam")[heterogeneous scope tests] and #lnk("../../../test/sinal_test.gleam")[scope and in-flight detach tests] own the observable cases.]
+    #notes(title: "Implementation and behavioral evidence")[#lnk("../../../src/sinal/internal/janitor.gleam")[Janitor process], #lnk("../../../src/sinal/internal/holder.gleam")[table holder], #lnk("../../../test/owner_test.gleam")[owner exit tests], #lnk("../../../test/subscriber_table_test.gleam")[fault-injection and randomized stress tests], #lnk("../../../src/sinal.gleam")[Subscription acquisition], #lnk("../../../src/sinal_scope_ffi.erl")[exception and cleanup shim], #lnk("../../../test/api_control_test.gleam")[heterogeneous scope tests] and #lnk("../../../test/sinal_test.gleam")[scope and in-flight detach tests] own the observable cases.]
   ])
   #section(title: "Bounded collection", lead: "A collector retains the newest entries and nothing else.", body: [
     #answers(title: "Collection contracts", accent: accent,
@@ -398,7 +411,7 @@
         [A source's handler builds the entry and writes it in the process that runs the handler: the producer, or the forwarder for a routed occurrence. There is no mailbox between handler and store, so nothing queues and an unrouted occurrence is readable as soon as its emit returns.],
         [Entries are ordered by one shared sequence. Writers separated by a full capacity of entries can leave an older entry in a newer one's place, so ordering is best effort under concurrency and capacity should far exceed the number of concurrent producers.],
         [The store belongs to one incarnation of the collector's process and disappears with it. The process attaches its sources with `attach_all` while it starts, so it is their #term("term-owner") and its exit detaches them. Each source is attached under an identifier derived from the collector's name and the source's position, so a replacement takes the identifiers over from the incarnation it replaces and one occurrence is never recorded by two incarnations. An identifier held by another live process fails the start and leaves no source attached.],
-        [A source function that raises is a failed handler: native telemetry removes it, and the next restart attaches it again. A malformed occurrence is skipped as for any ordinary subscription.],
+        [A source function that raises is a failed handler: Sinal removes it, and the next restart attaches it again. A malformed occurrence is skipped as for any ordinary subscription.],
         [`attach_all` installs a group of subscriptions in order, owned by the calling process, and returns their attachments. A refusal or an exception detaches the subscriptions already installed and reports as a scope acquisition does, so a group is never left partly attached by a typed refusal.],
       )
       #behavior(title: "A full collector overwrites its oldest entry", area: "Bounded collection", level: "boundary")[

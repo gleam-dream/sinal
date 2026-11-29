@@ -1,3 +1,38 @@
+# Migrating from Sinal 0.2 to 0.3
+
+Sinal 0.3 keeps subscriptions in its own table instead of the native handler table (see [ADR 0020](adr/0020-own-subscriptions-in-a-sinal-table-behind-one-bridge-per-event.md)). The Gleam API is unchanged apart from the new `sinal.handlers` and `sinal.Handler`; what changes is what native Erlang or Elixir code sees. Change the dependency to `sinal >= 0.3.0 and < 0.4.0` once 0.3.0 is released.
+
+| Change                                                                                      | Who must act                                                              |
+| ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| [Native telemetry lists one bridge per event](#native-telemetry-lists-one-bridge-per-event) | Code that reads Sinal handlers with `:telemetry.list_handlers/1`          |
+| [A stable id is not a native handler id](#a-stable-id-is-not-a-native-handler-id)           | Code that detaches a `with_id` handler with `:telemetry.detach/1`         |
+| [Handler failures are reported by Sinal](#handler-failures-are-reported-by-sinal)           | Code that listens for `[telemetry, handler, failure]` from Sinal handlers |
+| [Attach no longer waits for the janitor](#attach-no-longer-waits-for-the-janitor)           | Nobody, unless code relied on a stuck handler table blocking every attach |
+
+## Native telemetry lists one bridge per event
+
+**What changed.** `:telemetry.list_handlers/1` shows one handler per subscribed event name, with id `{sinal_bridge, EventName}`, function `sinal_subscribers_ffi:bridge/4` and config `nil`, instead of one handler per subscription with `{sinal_owner, Owner, Token, Callback}` as config. A `with_label` label no longer appears in a native handler id.
+
+**What to do.** List subscriptions with `sinal.handlers()`, which returns each one's `with_id` id or label, its events and its owner. Do not detach a bridge: it serves every subscriber of its event, and the janitor attaches it again within about a second.
+
+## A stable id is not a native handler id
+
+**What changed.** A `with_id` id names a Sinal registration. It is still refused with `AlreadyExists` while a live owner holds it and still passes to a new owner after its owner exits, but `:telemetry.detach(id)` no longer finds it, and a native handler may use the same id without conflict.
+
+**What to do.** Detach through the attachment with `sinal.detach`, from any process.
+
+## Handler failures are reported by Sinal
+
+**What changed.** A subscription that returns an error or raises is still removed from every one of its events, but Sinal removes it and emits `[sinal, handler, failure]`, and logs one error in the `[sinal]` domain. The measurements and metadata are those of telemetry's failure event (`monotonic_time`, `system_time`; `event_name`, `handler_id`, `kind`, `reason`, `stacktrace`) without `handler_config`. Telemetry itself no longer emits `[telemetry, handler, failure]` for Sinal handlers, and the event's other subscribers keep receiving.
+
+**What to do.** Attach failure listeners to `[sinal, handler, failure]`. Stop reading `handler_config` for Sinal handlers.
+
+## Attach no longer waits for the janitor
+
+**What changed.** `sinal.attach` runs in the calling process and writes Sinal's table. An attach to an event that already has a bridge makes no call to telemetry's handler table server. The first attach to an event name attaches its bridge; when that call raises, as when the server does not answer within 5 s, the attach raises, leaves no handler and frees the id, so a retry succeeds. `sinal.detach` also runs in the caller. A subscription whose owner is not alive never runs, before the janitor removes it.
+
+**What to do.** Nothing. Code that treated a raised attach as possibly installed can now treat it as not installed.
+
 # Migrating from Sinal 0.1 to 0.2
 
 Sinal 0.2.0 is a breaking release. Change the dependency to `sinal >= 0.2.0 and < 0.3.0` in `gleam.toml`, then work through the sections below in order. The first one affects most applications.

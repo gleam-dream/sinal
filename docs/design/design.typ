@@ -20,9 +20,10 @@
         (id: "definition", label: "Definitions and codecs", kind: "component", group: "observation", tint: "teal"),
         (id: "emit", label: "Emit and route lookup", kind: "component", group: "observation", tint: "teal"),
         (id: "scope", label: "Registration and scopes", kind: "component", group: "observation", tint: "teal"),
+        (id: "table", label: "Subscriber table", sub: "rows per event, owned by Sinal", kind: "database", group: "observation", tint: "teal"),
         (id: "span", label: "Native spans", kind: "component", group: "observation", tint: "teal"),
         (id: "forwarder", label: "Bounded forwarder", kind: "component", group: "forwarding", tint: "violet"),
-        (id: "native", label: "Native telemetry", sub: "shared handler registry", kind: "external-system", group: "telemetry", tint: "slate"),
+        (id: "native", label: "Native telemetry", sub: "one bridge per event name", kind: "external-system", group: "telemetry", tint: "slate"),
         (id: "handler", label: "Application handler", sub: "owns interpretation and export", kind: "external-system", group: "application", tint: "slate"),
       ), edges: (
         (from: "producer", to: "definition", relation: "dependency", label: "uses typed definitions"),
@@ -31,9 +32,11 @@
         (from: "producer", to: "span", relation: "call", label: "instrument work"),
         (from: "emit", to: "native", relation: "call", label: "unrouted"),
         (from: "emit", to: "forwarder", relation: "dataflow", label: "routed admission"),
-        (from: "scope", to: "native", relation: "call", label: "attach and detach"),
+        (from: "scope", to: "table", relation: "dataflow", label: "attach and detach"),
+        (from: "scope", to: "native", relation: "call", label: "first bridge of an event"),
         (from: "span", to: "native", relation: "call", label: "start and terminal"),
         (from: "forwarder", to: "native", relation: "call", label: "dispatch"),
+        (from: "native", to: "table", relation: "dataflow", label: "bridge reads rows"),
         (from: "native", to: "handler", relation: "call", label: "decode then invoke"),
       ), caption: [The boundaries mark each context's responsibility rather than a process. Unrouted callbacks share the producer process; forwarded callbacks share the forwarder process. Span occurrences follow routes like every other occurrence; drop reports bypass routes.],
     )
@@ -47,7 +50,7 @@
     #md-table(2, (
       [Unit], [Owns and composes with],
       [Definitions and codecs (observation)], [Names, trusted keys, caller types, foreign decoding and emit-time enum diagnostics.],
-      [Native dispatch and registrations (observation)], [Handler identity, event selection, typed failures, native exceptions and detach.],
+      [Native dispatch and registrations (observation)], [Handler identity, the subscriber table and bridges, event selection, typed failures, callback exceptions and detach.],
       [Subscription scopes (observation)], [Heterogeneous acquisition, rollback, work lifetime and indexed cleanup.],
       [Correlation (observation)], [Bounded shared observation value and optional or required field encoding.],
       [Spans (observation)], [Independent start and stop types, reserved timing fields and one catchable terminal observation.],
@@ -62,7 +65,7 @@
         [Operation], [Before authoritative effect], [Effect and result boundary],
         [event/fields/span definition], [Validate source names, keys and role collisions; run pure placeholder plan], [Allocate native atoms and immutable codec closures; no registration or event process.],
         [subscription/plan], [Bind typed callbacks and validate selected names], [Retain closures only; no installed registry state.],
-        [attach], [Select native identity; ensure the sinal and telemetry applications; call the janitor], [The janitor mutates the registry and monitors the calling process as owner; the owner's exit detaches. The caller waits for the janitor's answer with no deadline (#adr(16)), so that leg leaves no uncertain outcome; a native registry call that raises in the janitor can still be applied afterwards, so a raised attach can leave an uncertain mutation.],
+        [attach], [Select identity; ensure the sinal and telemetry applications; reserve the identity; ensure each event's bridge], [Insert the rows in the caller, then ask the janitor to monitor it as owner; the owner's exit removes them. Only a new event name's bridge attach calls native telemetry, and when it raises no row exists and the identity is free (#adr(20)).],
         [emit], [Check enums, encode both native maps, select route], [Inline native dispatch or one admission/send attempt; no delivery receipt.],
         [collector.supervised], [Validate capacity; create the bounded store], [Attach each source not already attached; entries are written later by handlers.],
         [with_subscriptions], [Acquire complete known plan], [Work runs, then cleanup; separate work and cleanup outcomes.],
@@ -71,7 +74,7 @@
         [route/unroute], [Validate trusted prefix], [Serialize node-wide binding update; in-flight old delivery persists.],
       ))
       #points(
-        [The authoritative decisions are native registration success, selected codec admission, scope acquisition completion and forwarder admission. Native selection and dispatch do not confer business authority; a package emits only after its own decision point and keeps its result even if observation is refused.],
+        [The authoritative decisions are registration success in the subscriber table, selected codec admission, scope acquisition completion and forwarder admission. Native selection and dispatch do not confer business authority; a package emits only after its own decision point and keeps its result even if observation is refused.],
       )
     ]
     #subsection(title: "Caller codec and handler extension contract")[
@@ -108,10 +111,10 @@
     #subsection(title: "Deployment, security and retention")[
       #points(
         [Erlang/BEAM is the supported target; JavaScript is unsupported (#adr(12)) because the boundary uses native telemetry, maps, references, OTP processes, ETS, atomics and persistent_term. The package requires Gleam 1.18 or newer and supports telemetry 1.4.2 through later 1.x releases under the declared dependency range.],
-        [Handler registry and routes belong to one node. Atom definitions and name-wide diagnostic counters can remain for its lifetime; attachment closure retention lasts until native removal, while queued event terms remain until dispatch or process death.],
+        [Handler registry and routes belong to one node. Atom definitions, name-wide diagnostic counters and one native bridge per subscribed event name can remain for its lifetime; attachment closure retention lasts until its row is removed, while queued event terms remain until dispatch or process death.],
         [No event payload size, native-map size, route-count, handler-count or capture-size limit is enforced, and an application's own collector has no history limit unless it uses the bounded collector. Only correlation bytes, definition spelling and forwarder occurrence count have the explicit bounds described here.],
-        [Security depends on source-trusted atom definitions and safe caller metadata. Native failure configuration exposes closures, and arbitrary exception terms can contain application details; exporters must select and redact safe fields under their own contract.],
-        [Native telemetry's handler-table persistence is an in-memory runtime optimization rather than storage durability. There is no persistence adapter, transaction log or node-restart recovery layer to model; #adr(13) leaves export and persistence to integrations.],
+        [Security depends on source-trusted atom definitions and safe caller metadata. The public subscriber table exposes closures to native code, and arbitrary exception terms can contain application details; exporters must select and redact safe fields under their own contract.],
+        [Native telemetry's handler-table persistence and Sinal's subscriber table are in-memory runtime state rather than storage durability. There is no persistence adapter, transaction log or node-restart recovery layer to model; #adr(13) leaves export and persistence to integrations.],
       )
     ]
   ])
