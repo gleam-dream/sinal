@@ -16,7 +16,7 @@
     suspend/1,
     await_attach_received/2,
     resume/1,
-    suspend_table_until_settled/0
+    queue_insert/4
 ]).
 
 %% The pid of sinal's janitor, registered under the name `sinal_janitor`.
@@ -123,34 +123,15 @@ await_attach_received(Pid, Owner) ->
     end,
     Result.
 
-%% Suspends telemetry's handler table server, so that a request sent to it
-%% stays queued, and resumes it once a delete request is queued behind them:
-%% the janitor's settling call after a raised install. A native call that
-%% times out meanwhile leaves its insert queued, and the resume applies it
-%% before that delete, so the cleanup sees the insert it must undo. Returns
-%% once the server is suspended and the resume is armed. The resume also
-%% happens after fifteen seconds, whatever was queued.
-suspend_table_until_settled() ->
-    Table = whereis(telemetry_handler_table),
-    Parent = self(),
-    Ready = make_ref(),
-    _ = spawn(fun() ->
-        1 = erlang:trace(Table, true, ['receive']),
-        Parent ! {Ready, armed},
-        receive
-            {trace, Table, 'receive', {'$gen_call', _, {delete, _}}} -> ok
-        after 15000 ->
-            ok
-        end,
-        try erlang:trace(Table, false, ['receive']) of
-            _ -> ok
-        catch
-            error:badarg -> ok
-        end,
-        ok = sys:resume(Table)
-    end),
-    receive
-        {Ready, armed} -> ok
-    end,
-    ok = sys:suspend(Table),
+%% Sends a sinal handler insert to telemetry's handler table server the way
+%% a `gen_server:call` that timed out leaves it: queued from the calling
+%% process, and answered to an alias that is no longer active, so the late
+%% reply is dropped.
+queue_insert(Id, EventName, Owner, Token) ->
+    Config = {sinal_owner, Owner, Token, fun(_, _, _) -> nil end},
+    Alias = erlang:alias(),
+    true = erlang:unalias(Alias),
+    telemetry_handler_table !
+        {'$gen_call', {self(), [alias | Alias]},
+            {insert, Id, [EventName], fun sinal_ffi:handle/4, Config}},
     nil.
