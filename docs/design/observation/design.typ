@@ -15,6 +15,7 @@
   ])
 
   #pending-ledger(
+    pending-entry(title: "Recover an attachment after an uncertain native call", kind: "ruling", since: "2026-10-06")[Native registry calls can raise or time out after their result becomes uncertain. A scope can clean up only registrations whose acquisition returned a handle, and automatic identifiers stay hidden from the caller when acquisition raises. Each registration carries a token that its attachment names, so detach never removes another registration. The caller's wait for the janitor has no deadline and leaves no uncertain outcome (#adr(16)). The janitor's own native registry call can still time out and raise after its insert is queued: the janitor re-raises the exception to the caller without monitoring the owner or detaching the token, so a late-applied handler has no attachment, and the janitor removes it on the owner's exit only if it monitors that owner for another reason. No recovery contract for that native call is specified.],
     pending-entry(title: "Trace parentage and propagation requirements", kind: "ruling", since: "2026-10-06", adr: [#adr(7)])[A correlation can carry a trace identifier, but neither it nor a native span context carries parent-child semantics. Causation fields and OpenTelemetry propagation remain requirements to settle when a tracing adapter is designed.],
   )
 
@@ -286,7 +287,7 @@
       #points(
         [Attach checks the native handler-table process and starts the telemetry application through ensure_all_started when absent. Application-start failure raises a BEAM error; it is not AlreadyExists, and no standalone Sinal registry is created.],
         [Emit does not start telemetry. With no running native registry it reaches no handler; detach returns Error(Nil) when the registry or identifier is absent.],
-        [Native attach and detach use the registry's ordinary synchronous call timeout, documented as 5,000 ms for the oracle. Registry death or a call timeout can raise, and a call whose reply is not received may have an uncertain mutation outcome. When the janitor's install raises, the janitor detaches the registration by its token, which the handler table server applies after the queued insert, and watches the owner, so a raised attach leaves no handler (#adr(20)).],
+        [Native attach and detach use the registry's ordinary synchronous call timeout, documented as 5,000 ms for the oracle. Registry death or a call timeout can raise, and a call whose reply is not received may have an uncertain mutation outcome.],
         [Detach removes future selection by identifier but does not wait for an already selected callback. A second detach reports absence rather than idempotent success.],
         [Handles are copyable. Native removal has no compare-and-delete, so detach runs in the janitor and removes an identifier only while its native configuration carries the handle's token: a stale handle returns Error(Nil) and leaves a registration that reuses its identifier attached.],
         [Native `telemetry.persist/0` is available to Erlang/Elixir or a caller FFI and preserves registrations across its storage migration. Sinal intentionally exposes no additional persist wrapper or private introspection registry.],
@@ -298,7 +299,7 @@
         #then[the selected callback may finish after detach returns]
       ]
     ]
-    #notes(title: "Implementation and behavioral evidence")[#lnk("../../../src/sinal.gleam")[Public dispatch and registration], #lnk("../../../src/sinal_ffi.erl")[native registry boundary], #lnk("../../../test/sinal_test.gleam")[native interoperability and failure tests] and #lnk("../../../test/sinal_telemetry_start_test.gleam")[fresh-VM startup test] describe this boundary without claiming recovery for an uncertain detach.]
+    #notes(title: "Implementation and behavioral evidence")[#lnk("../../../src/sinal.gleam")[Public dispatch and registration], #lnk("../../../src/sinal_ffi.erl")[native registry boundary], #lnk("../../../test/sinal_test.gleam")[native interoperability and failure tests] and #lnk("../../../test/sinal_telemetry_start_test.gleam")[fresh-VM startup test] describe this boundary without claiming unknown-call recovery.]
   ])
   #section(title: "Subscription scopes", lead: "A scope retains work outcomes while making registration cleanup visible.", body: [
     #answers(title: "Scope ownership contracts", accent: accent,
@@ -313,7 +314,7 @@
         [A SubscriptionPlan may be empty and combines subscriptions with unrelated caller measurement, metadata and error types. Its exceptional cleanup reporter defaults to a silent callback.],
         [Acquisition follows list order with zero-based indexes. Each successful attach adds a cleanup closure to the front of the acquired list, fixing reverse cleanup order without a later sort.],
         [A typed refusal detaches all preceding successful acquisitions and returns SubscriptionAttachFailed with the failing index, AlreadyExists and rollback failures. Work does not run, and no later plan entry is attempted.],
-        [If acquisition raises, the same rollback runs for known successful acquisitions before the original exception is re-raised. The failing attach itself leaves no handler: the janitor detached its registration before re-raising.],
+        [If acquisition raises, the same rollback runs for known successful acquisitions before the original exception is re-raised. The failing attach itself may have an uncertain outcome, which is the unresolved recovery boundary in Pending updates.],
         [After ordinary work return, every acquired cleanup is attempted. SubscriptionCompletion retains the work result beside failures listed in reverse acquisition order; a returned business Error does not trigger exceptional cleanup.],
         [AlreadyDetached means the native registration was absent when cleanup ran, including removal after handler failure. That absence meets the removal objective but remains a visible cleanup failure rather than certifying that the handler stayed attached during work.],
       )
@@ -350,7 +351,7 @@
     #subsection(title: "Registration ownership")[
       #points(
         [Cleanup that runs in the registering process cannot outlive that process. Every registration therefore has an #term("term-owner"), the process that attached it, and a #term("term-janitor") in Sinal's own OTP application installs the handler, monitors the owner and detaches the owner's handlers when the owner exits, whatever the exit reason. #adr(16) records the choice.],
-        [The janitor performs installation, detach and owner cleanup in one process, so an owner's exit is always handled after the installations it made and a detach never interleaves with a takeover. `attach` returns the same AlreadyExists refusal as before, and an installation exception is re-raised in the caller after the janitor detaches the registration by its token and monitors the owner.],
+        [The janitor performs installation, detach and owner cleanup in one process, so an owner's exit is always handled after the installations it made and a detach never interleaves with a takeover. `attach` returns the same AlreadyExists refusal as before, and an installation exception is re-raised in the caller.],
         [The native configuration of each handler names its owner and a token for its registration, so the native handler table is the one record of ownership; the janitor keeps only one monitor per owner. On an owner's exit it reads the table and detaches every handler whose configuration names that owner. A restarted janitor reads the owners back and monitors them again, so the owners that exited while no janitor ran are handled at once. Handlers attached by other libraries through native telemetry carry no Sinal owner and are left alone.],
         [Before each read the janitor makes one synchronous call to the native handler table's server, so inserts queued before the read, such as one from a janitor that exited while waiting for it, are applied first.],
         [An attachment names its registration by token. Detach removes the identifier only while that token is in its native configuration, so a stale handle cannot detach a registration that reuses the identifier, and an owner's exit removes only the registrations that name it. A stable identifier still held by an owner that has exited passes to the next owner that attaches it.],
@@ -368,12 +369,6 @@
         #when[an owner exits before the janitor is restarted]
         #then[the restarted janitor detaches that owner's registrations]
         #then[it still detaches the registrations of the other owners when they exit]
-      ]
-      #behavior(title: "A raised attach leaves no handler", area: "Subscription scopes", level: "boundary")[
-        #given[the native registry call raises, and its handler is installed then or later]
-        #when[the attach re-raises the exception]
-        #then[no handler is attached under its identifier]
-        #then[an attach under the same identifier succeeds]
       ]
       #behavior(title: "Detach ends the owner binding", area: "Subscription scopes", level: "boundary")[
         #given[a registration was detached by its attachment]
