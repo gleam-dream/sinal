@@ -66,63 +66,79 @@ create_table(Name, Options) ->
 %% that has exited passes to this one. A native bridge attach that raises is
 %% re-raised after the reservation is released, and no row is inserted.
 %%
-%% The rows go into the incarnation of the subscriber table that existed
-%% when the id was reserved, by its table id. When the sinal application
-%% restarted while the attach waited for a bridge, that table is gone, the
-%% insert raises, and the attach fails instead of writing a subscription
-%% into new tables that hold no reservation for it.
+%% The reservation and the rows go into the incarnation of the tables that
+%% existed when the attach started, by their table ids. When the sinal
+%% application restarts during the attach, those tables are gone: the attach
+%% releases what it can of its reservation and raises, instead of writing a
+%% subscription into new tables that hold no reservation for it.
 attach(Id, EventNames, Owner, Token, Callback) ->
-    Subscribers = ensure_started(),
-    case reserve(Id, Token, Owner, EventNames) of
+    {Subscribers, Reservations} = ensure_started(),
+    Reservation = {Id, Token, Owner, EventNames},
+    try reserve(Subscribers, Reservations, Reservation) of
         refused ->
             {error, nil};
         reserved ->
             try
-                lists:foreach(fun ensure_bridge/1, EventNames)
-            catch
-                Class:Reason:Stacktrace ->
-                    _ = ets:delete_object(?RESERVATIONS, {Id, Token, Owner, EventNames}),
-                    erlang:raise(Class, Reason, Stacktrace)
-            end,
-            Rows = [{Name, Id, Token, Owner, Callback} || Name <- EventNames],
-            try ets:insert(Subscribers, Rows) of
+                lists:foreach(fun ensure_bridge/1, EventNames),
+                ets:insert(Subscribers, [{Name, Id, Token, Owner, Callback} || Name <- EventNames])
+            of
                 true -> {ok, nil}
             catch
-                error:badarg -> erlang:error(sinal_restarted_during_attach)
+                Class:Reason:Stacktrace ->
+                    release(Reservations, Reservation),
+                    reraise(Subscribers, Reservations, Class, Reason, Stacktrace)
             end
+    catch
+        Class:Reason:Stacktrace ->
+            reraise(Subscribers, Reservations, Class, Reason, Stacktrace)
     end.
 
-reserve(Id, Token, Owner, EventNames) ->
-    case ets:insert_new(?RESERVATIONS, {Id, Token, Owner, EventNames}) of
+%% Raises `sinal_restarted_during_attach` when either table of this attach
+%% is gone, and the original exception otherwise.
+reraise(Subscribers, Reservations, Class, Reason, Stacktrace) ->
+    case ets:info(Subscribers, id) =:= undefined orelse ets:info(Reservations, id) =:= undefined of
+        true -> erlang:error(sinal_restarted_during_attach);
+        false -> erlang:raise(Class, Reason, Stacktrace)
+    end.
+
+release(Reservations, Reservation) ->
+    try
+        ets:delete_object(Reservations, Reservation)
+    catch
+        error:badarg -> true
+    end.
+
+reserve(Subscribers, Reservations, {Id, _, _, _} = Reservation) ->
+    case ets:insert_new(Reservations, Reservation) of
         true ->
             reserved;
         false ->
-            case ets:lookup(?RESERVATIONS, Id) of
+            case ets:lookup(Reservations, Id) of
                 [{Id, HeldToken, Holder, HeldNames}] ->
                     case erlang:is_process_alive(Holder) of
                         true ->
                             refused;
                         false ->
-                            _ = remove(Id, HeldToken, HeldNames),
-                            reserve(Id, Token, Owner, EventNames)
+                            _ = remove(Subscribers, Reservations, Id, HeldToken, HeldNames),
+                            reserve(Subscribers, Reservations, Reservation)
                     end;
                 [] ->
-                    reserve(Id, Token, Owner, EventNames)
+                    reserve(Subscribers, Reservations, Reservation)
             end
     end.
 
 %% Starts the sinal application, which creates the tables, when either
-%% table is missing, and returns the table id of the subscriber table. The
+%% table is missing, and returns the table ids of both tables. The
 %% telemetry application is started by `ensure_bridge` when a bridge attach
 %% finds it stopped.
 ensure_started() ->
     case tables() of
-        {ok, Subscribers} ->
-            Subscribers;
+        {ok, Tables} ->
+            Tables;
         missing ->
             start(sinal),
             case tables() of
-                {ok, Subscribers} -> Subscribers;
+                {ok, Tables} -> Tables;
                 missing -> erlang:error(sinal_tables_missing)
             end
     end.
@@ -131,7 +147,7 @@ tables() ->
     case {ets:whereis(?SUBSCRIBERS), ets:whereis(?RESERVATIONS)} of
         {undefined, _} -> missing;
         {_, undefined} -> missing;
-        {Subscribers, _} -> {ok, Subscribers}
+        Tables -> {ok, Tables}
     end.
 
 start(Application) ->
@@ -187,11 +203,14 @@ detach(Id, Token) ->
 %% Deletes the rows of registration Token, then its reservation if it still
 %% names Token. Only the caller that deletes the reservation gets `ok`.
 remove(Id, Token, EventNames) ->
+    remove(?SUBSCRIBERS, ?RESERVATIONS, Id, Token, EventNames).
+
+remove(Subscribers, Reservations, Id, Token, EventNames) ->
     lists:foreach(
-        fun(Name) -> ets:select_delete(?SUBSCRIBERS, [{{Name, Id, Token, '_', '_'}, [], [true]}]) end,
+        fun(Name) -> ets:select_delete(Subscribers, [{{Name, Id, Token, '_', '_'}, [], [true]}]) end,
         EventNames
     ),
-    case ets:select_delete(?RESERVATIONS, [{{Id, Token, '_', '_'}, [], [true]}]) of
+    case ets:select_delete(Reservations, [{{Id, Token, '_', '_'}, [], [true]}]) of
         1 -> {ok, nil};
         0 -> {error, nil}
     end.
