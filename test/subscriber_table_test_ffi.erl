@@ -17,7 +17,8 @@
     emit_native/1,
     noop/4,
     concurrent_emits/2,
-    private_telemetry_references/0
+    private_telemetry_references/0,
+    restart_sinal/0
 ]).
 
 %% Suspends telemetry's handler table server: every native attach and
@@ -155,3 +156,10 @@ private_telemetry_references() ->
                     {ok, Source} <- [file:read_file(F)],
                     {match, Matches} <- [re:run(Source, Pattern, [global, {capture, all_but_first, binary}])],
                     [M] <- Matches]).
+
+%% Stops the sinal application, which deletes its tables, and starts it
+%% again with new ones.
+restart_sinal() ->
+    ok = application:stop(sinal),
+    {ok, _} = application:ensure_all_started(sinal),
+    nil.

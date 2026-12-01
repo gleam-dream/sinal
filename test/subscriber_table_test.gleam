@@ -8,7 +8,6 @@ import gleam/dynamic.{type Dynamic}
 import gleam/erlang/atom.{type Atom}
 import gleam/erlang/process.{type Pid}
 import gleam/list
-import gleam/option.{None, Some}
 import gleeunit/should
 import sinal
 import sinal/fields
@@ -31,6 +30,9 @@ fn table_owner() -> Pid
 
 @external(erlang, "subscriber_table_test_ffi", "await_holder_restart")
 fn await_holder_restart(holder: Pid) -> Nil
+
+@external(erlang, "subscriber_table_test_ffi", "restart_sinal")
+fn restart_sinal() -> Nil
 
 @external(erlang, "subscriber_table_test_ffi", "native_attach")
 fn native_attach(
@@ -92,7 +94,7 @@ fn owner_of(subscription: sinal.Subscription) -> Pid {
 }
 
 fn listed(id: String) -> Bool {
-  list.any(sinal.handlers(), fn(handler) { handler.id == Some(id) })
+  list.any(sinal.handlers(), fn(handler) { handler.name == sinal.StableId(id) })
 }
 
 fn owned_by(owner: Pid) -> List(sinal.Handler) {
@@ -136,9 +138,12 @@ pub fn a_failed_bridge_attach_never_runs_and_a_retry_attaches_test() {
 
   suspend_handler_table()
   let outcome = capture(fn() { sinal.attach(subscription) })
-  listed("subscriber_table_stuck_new") |> should.be_false
+  // Observed while the server is stuck, asserted after it resumes, so a
+  // failure cannot leave it suspended for the tests that follow.
+  let listed_while_stuck = listed("subscriber_table_stuck_new")
   resume_handler_table()
 
+  listed_while_stuck |> should.be_false
   case outcome {
     Raised(_) -> Nil
     Returned(_) -> panic as "the attach did not fail"
@@ -169,8 +174,10 @@ pub fn a_killed_owners_callback_never_runs_before_cleanup_test() {
   kill_and_await(owner)
 
   sinal.emit(event, 1, Nil)
-  process.receive(seen, 0) |> should.equal(Error(Nil))
+  let delivered = process.receive(seen, 0)
   resume(janitor)
+
+  delivered |> should.equal(Error(Nil))
   janitor.sweep()
   owned_by(owner) |> should.equal([])
 }
@@ -343,8 +350,7 @@ pub fn handlers_lists_every_registration_test() {
   list.contains(
     mine,
     sinal.Handler(
-      id: None,
-      label: Some("billing"),
+      name: sinal.Labelled("billing"),
       events: [name],
       owner: process.self(),
     ),
@@ -353,8 +359,7 @@ pub fn handlers_lists_every_registration_test() {
   list.contains(
     mine,
     sinal.Handler(
-      id: Some("subscriber_table_listed"),
-      label: None,
+      name: sinal.StableId("subscriber_table_listed"),
       events: [name, other_name],
       owner: process.self(),
     ),
@@ -385,4 +390,46 @@ fn private_telemetry_references() -> List(String)
 // module other than `telemetry`, whose internals can change in any release.
 pub fn sinal_calls_only_the_public_telemetry_module_test() {
   private_telemetry_references() |> should.equal([])
+}
+
+// Sinal restarts while an attach waits for a new event's bridge: the tables
+// that held its reservation are gone. The attach must fail rather than
+// write a subscription into the new tables that nothing lists or detaches.
+pub fn an_attach_across_a_sinal_restart_leaves_no_hidden_subscription_test() {
+  let name = ["subscriber_table", "restarted_during_attach"]
+  let event = sinal.event(name, fields.int("n"), fields.empty())
+  let seen = process.new_subject()
+  let subscription =
+    counting(event, seen) |> sinal.with_id("subscriber_table_restarted")
+  let reported = process.new_subject()
+  suspend_handler_table()
+  let attacher =
+    process.spawn_unlinked(fn() {
+      process.send(reported, capture(fn() { sinal.attach(subscription) }))
+      process.sleep_forever()
+    })
+  // The reservation is listed before the attach asks for the bridge.
+  await_listed("subscriber_table_restarted")
+  restart_sinal()
+  resume_handler_table()
+  let assert Ok(outcome) = process.receive(reported, 5000)
+
+  case outcome {
+    Raised(_) -> Nil
+    Returned(_) -> panic as "the attach did not fail"
+  }
+  listed("subscriber_table_restarted") |> should.be_false
+  sinal.emit(event, 1, Nil)
+  process.receive(seen, 0) |> should.equal(Error(Nil))
+  kill_and_await(attacher)
+}
+
+fn await_listed(id: String) -> Nil {
+  case listed(id) {
+    True -> Nil
+    False -> {
+      process.sleep(1)
+      await_listed(id)
+    }
+  }
 }

@@ -368,8 +368,9 @@ pub fn with_label(subscription: Subscription, label: String) -> Subscription {
 
 /// Installs a subscription until `detach`, or until the calling process
 /// exits, whichever comes first. The calling process is the handler's
-/// owner: the handler never runs once the owner is not alive, and sinal's
-/// janitor removes it when the owner exits for any reason, including an
+/// owner: an emit skips the handler once the owner is not alive (a callback
+/// already selected in another process can finish), and sinal's janitor
+/// removes it when the owner exits for any reason, including an
 /// exit signal the owner could not catch.
 ///
 /// `with_id` ids are refused with `AlreadyExists` while another live
@@ -475,15 +476,23 @@ fn subscribers_detach(id: Dynamic, token: ffi.Token) -> Result(Nil, Nil)
 /// One subscription that `handlers` lists.
 pub type Handler {
   Handler(
-    /// The `with_id` id, if the subscription has one.
-    id: Option(String),
-    /// The `with_label` label of a subscription without a `with_id` id.
-    label: Option(String),
+    /// How the subscription is named.
+    name: HandlerName,
     /// The events it observes, in the order the subscription lists them.
     events: List(List(String)),
     /// The process that attached it.
     owner: Pid,
   )
+}
+
+/// How a listed subscription is named. The union is closed.
+pub type HandlerName {
+  /// The `with_id` id.
+  StableId(String)
+  /// The `with_label` label of a subscription without a `with_id` id.
+  Labelled(String)
+  /// Neither: a fresh id that `with_id` and `with_label` did not name.
+  Anonymous
 }
 
 /// Every subscription attached on this node, in no particular order.

@@ -3,7 +3,6 @@ import gleam/erlang/atom
 import gleam/erlang/process
 import gleam/int
 import gleam/list
-import gleam/option.{Some}
 import gleam/string
 import gleeunit/should
 import sinal
@@ -377,7 +376,9 @@ pub fn observe_uses_fresh_ids_and_an_exported_bridge_test() {
     list.filter(sinal.handlers(), fn(handler) { handler.events == [name] })
   mine |> list.length |> should.equal(3)
   mine
-  |> list.any(fn(handler) { handler.id == Some("api-control-named") })
+  |> list.any(fn(handler) {
+    handler.name == sinal.StableId("api-control-named")
+  })
   |> should.be_true()
 
   sinal.emit(event, 5, Nil)

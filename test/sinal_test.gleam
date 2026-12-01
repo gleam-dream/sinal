@@ -120,6 +120,13 @@ pub fn observe_callback_panic_keeps_native_failure_isolation_test() {
   sinal.detach(attachment) |> should.equal(Error(Nil))
 }
 
+fn label_of(handler: sinal.Handler) -> Result(String, Nil) {
+  case handler.name {
+    sinal.Labelled(label) -> Ok(label)
+    _ -> Error(Nil)
+  }
+}
+
 /// The Sinal subscriptions of exactly the event `name`.
 fn handlers_of(name: List(String)) -> List(sinal.Handler) {
   list.filter(sinal.handlers(), fn(handler) { handler.events == [name] })
@@ -143,7 +150,7 @@ pub fn a_label_names_the_handler_in_handlers_test() {
 
   let listed = handlers_of(["sinal_test", "labelled"])
   list.length(listed) |> should.equal(3)
-  list.filter_map(listed, fn(handler) { option.to_result(handler.label, Nil) })
+  list.filter_map(listed, label_of)
   |> should.equal(["billing_metrics", "billing_metrics"])
 
   sinal.emit(ev, 7, Nil)
@@ -167,10 +174,10 @@ pub fn any_string_is_a_label_and_with_id_wins_test() {
       |> sinal.with_id("sinal-test-label-id"),
     )
   let listed = handlers_of(["sinal_test", "label_id"])
-  list.filter_map(listed, fn(handler) { option.to_result(handler.label, Nil) })
+  list.filter_map(listed, label_of)
   |> should.equal([""])
   list.any(listed, fn(handler) {
-    handler.id == option.Some("sinal-test-label-id")
+    handler.name == sinal.StableId("sinal-test-label-id")
   })
   |> should.be_true()
   sinal.detach(empty) |> should.equal(Ok(Nil))

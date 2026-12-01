@@ -1,6 +1,6 @@
 # Migrating from Sinal 0.2 to 0.3
 
-Sinal 0.3 keeps subscriptions in its own table instead of the native handler table (see [ADR 0020](adr/0020-own-subscriptions-in-a-sinal-table-behind-one-bridge-per-event.md)). The Gleam API is unchanged apart from the new `sinal.handlers` and `sinal.Handler`; what changes is what native Erlang or Elixir code sees. Change the dependency to `sinal >= 0.3.0 and < 0.4.0` once 0.3.0 is released.
+Sinal 0.3 keeps subscriptions in its own table instead of the native handler table (see [ADR 0020](adr/0020-own-subscriptions-in-a-sinal-table-behind-one-bridge-per-event.md)). The Gleam API is unchanged apart from the new `sinal.handlers`, `sinal.Handler` and `sinal.HandlerName`; what changes is what native Erlang or Elixir code sees. Change the dependency to `sinal >= 0.3.0 and < 0.4.0` once 0.3.0 is released.
 
 | Change                                                                                      | Who must act                                                              |
 | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
@@ -13,7 +13,7 @@ Sinal 0.3 keeps subscriptions in its own table instead of the native handler tab
 
 **What changed.** `:telemetry.list_handlers/1` shows one handler per subscribed event name, with id `{sinal_bridge, EventName}`, function `sinal_subscribers_ffi:bridge/4` and config `nil`, instead of one handler per subscription with `{sinal_owner, Owner, Token, Callback}` as config. A `with_label` label no longer appears in a native handler id.
 
-**What to do.** List subscriptions with `sinal.handlers()`, which returns each one's `with_id` id or label, its events and its owner. Do not detach a bridge: it serves every subscriber of its event, and the janitor attaches it again within about a second.
+**What to do.** List subscriptions with `sinal.handlers()`, which returns each one's name (`StableId` for a `with_id` id, `Labelled` for a label, otherwise `Anonymous`), its events and its owner. Do not detach a bridge: it serves every subscriber of its event, and the janitor attaches it again within about a second.
 
 ## A stable id is not a native handler id
 
@@ -29,7 +29,7 @@ Sinal 0.3 keeps subscriptions in its own table instead of the native handler tab
 
 ## Attach no longer waits for the janitor
 
-**What changed.** `sinal.attach` runs in the calling process and writes Sinal's table. An attach to an event that already has a bridge makes no call to telemetry's handler table server. The first attach to an event name attaches its bridge; when that call raises, as when the server does not answer within 5 s, the attach raises, leaves no handler and frees the id, so a retry succeeds. `sinal.detach` also runs in the caller. A subscription whose owner is not alive never runs, before the janitor removes it.
+**What changed.** `sinal.attach` runs in the calling process and writes Sinal's table. An attach to an event that already has a bridge makes no call to telemetry's handler table server. The first attach to an event name attaches its bridge; when that call raises, as when the server does not answer within 5 s, the attach raises, leaves no handler and frees the id, so a retry succeeds. `sinal.detach` also runs in the caller. An emit skips a subscription whose owner is not alive, even before the janitor removes it; a callback already selected in another process can still finish.
 
 **What to do.** Nothing. Code that treated a raised attach as possibly installed can now treat it as not installed.
 

@@ -44,28 +44,35 @@
 -define(SUBSCRIBERS, sinal_subscribers).
 -define(RESERVATIONS, sinal_reservations).
 
-%% Creates both tables in the calling process, the holder, with the process
-%% that spawned it, the application supervisor, as heir. When the tables
-%% exist already, the supervisor inherited them from an earlier holder and
-%% keeps them, and nothing is created.
+%% Creates each missing table in the calling process, the holder, with the
+%% process that spawned it, the application supervisor, as heir. A table
+%% that exists already was inherited by the supervisor from an earlier
+%% holder, which may have exited between creating one table and the other.
 create_tables() ->
-    case ets:whereis(?SUBSCRIBERS) of
-        undefined ->
-            {parent, Heir} = erlang:process_info(self(), parent),
-            Common = [public, named_table, {heir, Heir, sinal}],
-            ?SUBSCRIBERS = ets:new(?SUBSCRIBERS, [duplicate_bag, {read_concurrency, true} | Common]),
-            ?RESERVATIONS = ets:new(?RESERVATIONS, [set | Common]),
-            nil;
-        _ ->
-            nil
+    {parent, Heir} = erlang:process_info(self(), parent),
+    Common = [public, named_table, {heir, Heir, sinal}],
+    create_table(?SUBSCRIBERS, [duplicate_bag, {read_concurrency, true} | Common]),
+    create_table(?RESERVATIONS, [set | Common]),
+    nil.
+
+create_table(Name, Options) ->
+    case ets:whereis(Name) of
+        undefined -> Name = ets:new(Name, Options);
+        _ -> Name
     end.
 
 %% Attaches Callback under Id for EventNames, owned by Owner, the caller.
 %% Returns `{error, nil}` while a live owner holds Id. An id held by an owner
 %% that has exited passes to this one. A native bridge attach that raises is
 %% re-raised after the reservation is released, and no row is inserted.
+%%
+%% The rows go into the incarnation of the subscriber table that existed
+%% when the id was reserved, by its table id. When the sinal application
+%% restarted while the attach waited for a bridge, that table is gone, the
+%% insert raises, and the attach fails instead of writing a subscription
+%% into new tables that hold no reservation for it.
 attach(Id, EventNames, Owner, Token, Callback) ->
-    ensure_started(),
+    Subscribers = ensure_started(),
     case reserve(Id, Token, Owner, EventNames) of
         refused ->
             {error, nil};
@@ -77,8 +84,12 @@ attach(Id, EventNames, Owner, Token, Callback) ->
                     _ = ets:delete_object(?RESERVATIONS, {Id, Token, Owner, EventNames}),
                     erlang:raise(Class, Reason, Stacktrace)
             end,
-            true = ets:insert(?SUBSCRIBERS, [{Name, Id, Token, Owner, Callback} || Name <- EventNames]),
-            {ok, nil}
+            Rows = [{Name, Id, Token, Owner, Callback} || Name <- EventNames],
+            try ets:insert(Subscribers, Rows) of
+                true -> {ok, nil}
+            catch
+                error:badarg -> erlang:error(sinal_restarted_during_attach)
+            end
     end.
 
 reserve(Id, Token, Owner, EventNames) ->
@@ -100,13 +111,27 @@ reserve(Id, Token, Owner, EventNames) ->
             end
     end.
 
-%% Starts the sinal application, which creates the tables, when it is not
-%% running. The telemetry application is started by `ensure_bridge` when a
-%% bridge attach finds it stopped.
+%% Starts the sinal application, which creates the tables, when either
+%% table is missing, and returns the table id of the subscriber table. The
+%% telemetry application is started by `ensure_bridge` when a bridge attach
+%% finds it stopped.
 ensure_started() ->
-    case ets:whereis(?SUBSCRIBERS) of
-        undefined -> start(sinal);
-        _ -> ok
+    case tables() of
+        {ok, Subscribers} ->
+            Subscribers;
+        missing ->
+            start(sinal),
+            case tables() of
+                {ok, Subscribers} -> Subscribers;
+                missing -> erlang:error(sinal_tables_missing)
+            end
+    end.
+
+tables() ->
+    case {ets:whereis(?SUBSCRIBERS), ets:whereis(?RESERVATIONS)} of
+        {undefined, _} -> missing;
+        {_, undefined} -> missing;
+        {Subscribers, _} -> {ok, Subscribers}
     end.
 
 start(Application) ->
@@ -232,14 +257,12 @@ registrations() ->
 
 %% Every registration as a `sinal.Handler`.
 listing() ->
-    [{handler, stable_id(Id), label(Id), [[atom_to_binary(A) || A <- Name] || Name <- Names], Owner}
+    [{handler, handler_name(Id), [[atom_to_binary(A) || A <- Name] || Name <- Names], Owner}
      || {Id, Names, Owner} <- registrations()].
 
-stable_id(Id) when is_binary(Id) -> {some, Id};
-stable_id(_) -> none.
-
-label({sinal_handler, Label, _}) -> {some, Label};
-label(_) -> none.
+handler_name(Id) when is_binary(Id) -> {stable_id, Id};
+handler_name({sinal_handler, Label, _}) -> {labelled, Label};
+handler_name(_) -> anonymous.
 
 %% Every owner named by a reservation or a row, each once.
 owners() ->
