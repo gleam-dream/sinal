@@ -70,7 +70,7 @@
     )
     #subsection(title: "Native and race harnesses")[
       #points(
-        [The focused program verifies native attachment, decoded values and emitter-process identity. The stress harness exercises bounded attach and detach churn, concurrent emissions and span-context isolation.],
+        [The focused program verifies native attachment, decoded values and emitter-process identity. The stress harness exercises bounded attach and detach churn, concurrent emissions and span-context isolation. A seeded randomized fault run, six seconds in the package tests and twenty in the stress harness, attaches, detaches and kills owners while it suspends telemetry's handler table server, kills the janitor and the table holder and detaches bridges, then checks that no failed attach ran, that every live subscription delivers, that no detached or dead owner's callback runs and that killing every owner empties the subscriber table; the assertion carries the seed so that a failure can be replayed.],
         [The forwarder checker copies production source into a temporary directory and adds synchronization barriers there, leaving package source unchanged. Its scenarios select publication, admission-restart and drop-notice races, and an option selects a candidate source tree.],
         [The checker fails when its production anchors drift. An anchor failure requires updating the instrumentation and its race assertions together and is not evidence of a runtime defect.],
         [Native callback placement, in-flight detach and restart guarantees use process barriers. #adr(8) records why admission authority is incarnation-local.],

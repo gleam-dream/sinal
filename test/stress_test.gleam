@@ -12,6 +12,19 @@ pub fn main() {
   repeated_attach_emit_detach_stress_test()
   concurrent_emitters_high_throughput_stress_test()
   concurrent_spans_stress_test()
+  subscriber_table_fault_stress()
+}
+
+@external(erlang, "subscriber_stress", "run")
+fn subscriber_stress(duration_ms: Int, seed: Int) -> List(dynamic.Dynamic)
+
+@external(erlang, "erlang", "system_time")
+fn system_time() -> Int
+
+/// The randomized fault run of `subscriber_table_test`, for longer.
+fn subscriber_table_fault_stress() {
+  let seed = system_time() % 1_000_000_007
+  #(seed, subscriber_stress(20_000, seed)) |> should.equal(#(seed, []))
 }
 
 fn range(start: Int, stop: Int) -> List(Int) {

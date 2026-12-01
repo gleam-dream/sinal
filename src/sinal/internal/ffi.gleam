@@ -1,6 +1,5 @@
 import gleam/dynamic.{type Dynamic}
 import gleam/erlang/atom.{type Atom}
-import gleam/erlang/process.{type Pid}
 
 @external(erlang, "sinal_ffi", "identity")
 pub fn to_dynamic(value: a) -> Dynamic
@@ -42,25 +41,6 @@ pub type Token
 
 @external(erlang, "sinal_ffi", "new_token")
 pub fn new_token() -> Token
-
-/// Attaches `callback` under `handler_id` through `fun sinal_ffi:handle/4`,
-/// with `{sinal_owner, owner, token, callback}` as its native config,
-/// starting the `telemetry` application first when it is not running.
-/// Returns `Error(Nil)` when the id is already attached. Only the janitor
-/// installs handlers this way; it binds them to `owner`.
-@external(erlang, "sinal_ffi", "telemetry_attach_many")
-pub fn telemetry_attach_many(
-  handler_id: Dynamic,
-  event_names: List(List(Atom)),
-  owner: Pid,
-  token: Token,
-  callback: fn(List(Atom), Dynamic, Dynamic) -> Nil,
-) -> Result(Nil, Nil)
-
-/// Detaches `handler_id`. Returns `Error(Nil)` when it is not attached,
-/// including when the `telemetry` application is not running.
-@external(erlang, "sinal_ffi", "telemetry_detach")
-pub fn telemetry_detach(handler_id: Dynamic) -> Result(Nil, Nil)
 
 @external(erlang, "sinal_ffi", "telemetry_execute")
 pub fn telemetry_execute(

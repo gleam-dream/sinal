@@ -17,7 +17,7 @@ pub fn attach_metrics(
       },
       fn(_event, failure) {
         // A malformed native map skips this one event and keeps the
-        // handler; after an `Error` from the handler, telemetry removes it.
+        // handler; after an `Error` from the handler, Sinal removes it.
         let _ = sinal.describe_handler_failure(failure, fn(e) { e })
         Nil
       },

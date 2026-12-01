@@ -110,16 +110,16 @@ pub fn start_request_counter(
 
 ## How dispatch works
 
-The event definition and codecs allocate no process. Sinal encodes values as native maps, then native telemetry selects and invokes the registered handlers. Unrouted callbacks run inline; prefix routing hands an occurrence to the chosen forwarder before the forwarder invokes handlers.
+The event definition and codecs allocate no process. Sinal keeps subscriptions in its own table and attaches one native bridge handler per event name. Sinal encodes values as native maps, native telemetry runs the event's bridge, and the bridge invokes the subscribers whose owners are alive. Unrouted callbacks run inline; prefix routing hands an occurrence to the chosen forwarder before the forwarder invokes handlers. Erlang and Elixir code still emits and observes the same names and maps; `sinal.handlers()` lists Sinal's subscriptions.
 
 ```mermaid
 flowchart LR
     P[Producer] --> E{emit}
-    E -->|unrouted| N1[Native :telemetry]
-    N1 --> H1[Typed handler<br/>producer process]
+    E -->|unrouted| N1[Native :telemetry<br/>event's bridge]
+    N1 --> H1[Typed handlers<br/>producer process]
     E -->|routed prefix| F[Supervised bounded forwarder]
-    F --> N2[Native :telemetry]
-    N2 --> H2[Typed handler<br/>forwarder process]
+    F --> N2[Native :telemetry<br/>event's bridge]
+    N2 --> H2[Typed handlers<br/>forwarder process]
 ```
 
 Applications supervise and configure forwarders at startup. This excerpt from the
@@ -149,12 +149,14 @@ pub fn isolate_library(name: process.Name(forwarder.Message)) -> Nil {
 ## Operational limits
 
 - Event-name segments, field keys, and route prefixes become permanent BEAM atoms. Keep them in source code; never build them from request or user input.
-- Without a route, observers run synchronously in the emitting process and can delay it. A malformed native map skips one callback and reports a typed failure. Sinal's own reports of that, and of an emitted enum value its list does not name, are coalesced per event name: one warning on the first occurrence, then an exact count that `sinal.diagnostics()` reads on demand ([limits](src/sinal/diagnostic.gleam)); a fallible handler that returns an error is removed by native telemetry.
-- A handler belongs to the process that attaches it. Sinal's own OTP application runs a janitor that detaches a process's handlers when the process exits, so attach long-lived handlers from a long-lived supervised process, never from a process that returns once setup is done. Removal follows the exit without being synchronous with it.
+- Without a route, observers run synchronously in the emitting process and can delay it. A malformed native map skips one callback and reports a typed failure. Sinal's own reports of that, and of an emitted enum value its list does not name, are coalesced per event name: one warning on the first occurrence, then an exact count that `sinal.diagnostics()` reads on demand ([limits](src/sinal/diagnostic.gleam)); a fallible handler that returns an error or raises is removed and reported as `[sinal, handler, failure]`.
+- A handler belongs to the process that attaches it. Once that process has exited, an emit no longer selects the handler, though a callback already selected in another process can finish, and Sinal's own OTP application runs a janitor that removes it. Attach long-lived handlers from a long-lived supervised process, never from a process that returns once setup is done.
+- Attaching to an event that already has a subscriber touches only Sinal's table. The first attach to an event name attaches its native bridge, a call to telemetry's handler table server that can raise after 5 s; it then leaves no handler, and a retry attaches.
+- Attach starts the `telemetry` application when it is not running. Do not stop `telemetry` yourself: it holds every native handler on the node. Sinal's sweep restores its own bridges, but handlers other libraries attached with native `:telemetry.attach` are lost until they attach again.
 - Forwarding is best effort. Its default capacity is 1,024 events, queued plus executing. A full or unavailable forwarder drops and counts an event; it does not retry, fall back to inline execution, or provide a delivery receipt. Pending events can be lost at shutdown.
 - The [collector](src/sinal/collector.gleam) keeps the newest 1,024 entries by default and overwrites the oldest. It is a diagnostic aid: it bounds entry count and not entry size, starts empty after a restart, and exports nothing.
 - Forwarded handlers run in the forwarder process, without the producer's process-local context. Spans are timed in the producer, and their start, stop and exception events follow routes like every other event.
 
 ## Examples and reference
 
-The [compiled usage examples](examples/usage/README.md) cover handlers, scopes, spans, collection, correlation, and forwarding. See the API docs for [events and subscriptions](src/sinal.gleam), [field codecs](src/sinal/fields.gleam), [correlation](src/sinal/correlation.gleam), [spans](src/sinal/span.gleam), [collection](src/sinal/collector.gleam), and [forwarding](src/sinal/forwarder.gleam). The [design](docs/design/design-layer.pdf) documents ownership and contracts; [benchmark notes](docs/BENCHMARKS.md) record a dated local run and its limits.
+The [compiled usage examples](examples/usage/README.md) cover handlers, scopes, spans, collection, correlation, and forwarding. See the API docs for [events and subscriptions](src/sinal.gleam), [field codecs](src/sinal/fields.gleam), [correlation](src/sinal/correlation.gleam), [spans](src/sinal/span.gleam), [collection](src/sinal/collector.gleam), and [forwarding](src/sinal/forwarder.gleam). The [design](docs/design/design-layer.pdf) documents ownership and contracts; [benchmark notes](docs/BENCHMARKS.md) record dated local runs and their limits.

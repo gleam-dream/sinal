@@ -3,7 +3,9 @@ import gleam/erlang/process
 import gleam/list
 import gleam/otp/actor
 import gleam/otp/supervision
+import gleam/string
 import gleeunit/should
+import native
 import sinal
 import sinal/fields
 import sinal/forwarder
@@ -419,7 +421,7 @@ pub fn raising_handler_is_detached_and_forwarder_survives_test() {
     sinal.observe(raise_ev, fn(_, _) { panic as "forwarder handler panic" })
 
   let failure_event = [
-    atom.create("telemetry"),
+    atom.create("sinal"),
     atom.create("handler"),
     atom.create("failure"),
   ]
@@ -427,13 +429,9 @@ pub fn raising_handler_is_detached_and_forwarder_survives_test() {
     ffi.to_dynamic(atom.create("forwarder_raise_failure_listener"))
   let failure_subject = process.new_subject()
   let assert Ok(Nil) =
-    ffi.telemetry_attach_many(
-      failure_listener_id,
-      [failure_event],
-      process.self(),
-      ffi.new_token(),
-      fn(_, _, _) { process.send(failure_subject, Nil) },
-    )
+    native.attach(failure_listener_id, [failure_event], fn(_, _, _) {
+      process.send(failure_subject, Nil)
+    })
 
   let sentinel_subject = process.new_subject()
   let _sentinel_attachment =
@@ -448,7 +446,7 @@ pub fn raising_handler_is_detached_and_forwarder_survives_test() {
   let assert Ok(pid_after) = process.receive(sentinel_subject, 200)
   pid_after |> should.equal(started.pid)
 
-  let _ = ffi.telemetry_detach(failure_listener_id)
+  let _ = native.detach(failure_listener_id)
 }
 
 // (f) Killing the forwarder with 2 messages in flight makes the next
@@ -630,6 +628,21 @@ pub fn restart_under_load_never_inflates_capacity_test() {
   process.receive(done, 2000) |> should.equal(Ok(Nil))
   process.receive(done, 2000) |> should.equal(Ok(Nil))
 
+  // The hammers' last admitted events may still wait in the forwarder's
+  // mailbox. A marker sent after them is dispatched after them, so once it
+  // arrives the forwarder holds nothing, and the blocking handler attached
+  // below sees only the probes.
+  let marker =
+    sinal.event(
+      ["forwarder_test", "race_drained"],
+      fields.empty(),
+      fields.empty(),
+    )
+  let drained = process.new_subject()
+  let _marker_attachment =
+    sinal.observe(marker, fn(_, _) { process.send(drained, Nil) })
+  await_drained(fwd, marker, drained)
+
   // Whatever incarnation is now running is exactly the one that lived
   // through the race above (no further restart here, which would reset the
   // counter and hide a leak). Capacity must still be exactly 3: three
@@ -660,6 +673,42 @@ pub fn restart_under_load_never_inflates_capacity_test() {
     { dropped.rejected == 0 && dropped.lost == 0 && dropped.unavailable == 0 }
     |> should.equal(False)
   })
+}
+
+/// Sends `marker` through the forwarder until it is admitted, then waits
+/// for its delivery: every event admitted before it has been dispatched.
+/// Gives up after about 2 s of refusals, with the last one, so a forwarder
+/// whose capacity stays full fails the test instead of stalling it.
+fn await_drained(
+  fwd: forwarder.Forwarder,
+  marker: sinal.Event(Nil, Nil),
+  drained: process.Subject(Nil),
+) -> Nil {
+  await_drained_within(fwd, marker, drained, 2000)
+}
+
+fn await_drained_within(
+  fwd: forwarder.Forwarder,
+  marker: sinal.Event(Nil, Nil),
+  drained: process.Subject(Nil),
+  attempts: Int,
+) -> Nil {
+  case forwarder.emit(fwd, marker, Nil, Nil) {
+    Ok(Nil) -> {
+      let assert Ok(Nil) = process.receive(drained, 2000)
+      Nil
+    }
+    Error(refusal) if attempts <= 1 ->
+      panic as {
+        "the forwarder kept refusing the drain marker: "
+        <> string.inspect(refusal)
+      }
+    Error(_) -> {
+      // A full forwarder admits again once it dispatches; retry.
+      process.sleep(1)
+      await_drained_within(fwd, marker, drained, attempts - 1)
+    }
+  }
 }
 
 fn drain_dropped(

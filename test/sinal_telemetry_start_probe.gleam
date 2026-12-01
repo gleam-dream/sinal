@@ -39,12 +39,12 @@ pub fn run() -> Report {
   let observed = process.receive(seen, 1000)
   let running_after_observe = telemetry_running()
 
-  // Stopping the application removes every handler; `detach` then reports
-  // the handler as not attached instead of exiting with `noproc`.
+  // Stopping the application removes the native bridge but not the
+  // subscription, which lives in Sinal's table: `detach` removes it.
   stop_telemetry()
   let detach_after_stop = sinal.detach(attachment)
 
-  // `with_subscriptions` (through `attach`) starts it again.
+  // `with_subscriptions` (through `attach`) starts it again and attaches a new bridge.
   let scoped = case
     sinal.with_subscriptions(
       sinal.subscriptions([

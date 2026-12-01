@@ -2,6 +2,8 @@
 
 <a id="adr-0016"></a>
 
+> **Note.** Superseded by [ADR 0020](0020-own-subscriptions-in-a-sinal-table-behind-one-bridge-per-event.md), except the rule that every registration belongs to the process that attached it. Subscriptions now live in a Sinal-owned table behind one native bridge per event name; attach and detach run in the caller, and the janitor only monitors owners and sweeps.
+
 - Every registration belongs to the process that made it, its owner. Sinal's OTP application supervises one janitor process. `attach`, `observe` and `with_subscriptions` install each handler through the janitor with the calling process as the owner, and the janitor detaches the owner's handlers when the owner exits for any reason. There is no unowned registration.
 - Cleanup in the registering process runs only while that process runs. An exit signal from a linked process, a supervisor shutdown or a kill terminates a process that does not trap exits without running its cleanup, and the handler then stayed in the node-wide registry, with everything its closure captured, for the life of the node. Only another process can observe that exit, so the choice was which process.
 - An opt-in owner-bound attach beside an unowned `attach`, with a janitor the application supervises and passes around, was rejected. It kept the leak as the default, and it added a wiring error: registering through a janitor that is not running. The janitor therefore runs in Sinal's own application, which the `telemetry` application already precedes; a registration made where the application is not running starts it.

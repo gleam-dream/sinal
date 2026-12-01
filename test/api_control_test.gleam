@@ -349,9 +349,10 @@ pub fn span_run_preserves_native_work_exception_test() {
 }
 
 // Every handler gets a fresh id, so two observers of one event coexist
-// without the caller naming them, and each is attached as the exported
-// `sinal_ffi:handle/4`, which keeps native telemetry on its fast path.
-pub fn observe_uses_fresh_ids_and_an_exported_handler_test() {
+// without the caller naming them. The event's native bridge is the
+// exported `sinal_subscribers_ffi:bridge/4`, which keeps native telemetry
+// on its fast path.
+pub fn observe_uses_fresh_ids_and_an_exported_bridge_test() {
   let name = ["api_control", "fresh_ids"]
   let event = sinal.event(name, fields.int("n"), fields.empty())
   let subject = process.new_subject()
@@ -364,13 +365,20 @@ pub fn observe_uses_fresh_ids_and_an_exported_handler_test() {
     )
   let assert Ok(named) = named
 
+  // Native telemetry holds one exported bridge for the event; the three
+  // subscriptions are Sinal's.
   let records = handler_records(name)
-  records |> list.length |> should.equal(3)
+  records |> list.length |> should.equal(1)
   records
   |> list.all(fn(record) { record.1 == atom.create("external") })
   |> should.be_true()
-  records
-  |> list.any(fn(record) { record.0 == dynamic.string("api-control-named") })
+  let mine =
+    list.filter(sinal.handlers(), fn(handler) { handler.events == [name] })
+  mine |> list.length |> should.equal(3)
+  mine
+  |> list.any(fn(handler) {
+    handler.name == sinal.StableId("api-control-named")
+  })
   |> should.be_true()
 
   sinal.emit(event, 5, Nil)
@@ -381,7 +389,8 @@ pub fn observe_uses_fresh_ids_and_an_exported_handler_test() {
   sinal.detach(first) |> should.equal(Ok(Nil))
   sinal.detach(second) |> should.equal(Ok(Nil))
   sinal.detach(named) |> should.equal(Ok(Nil))
-  handler_records(name) |> should.equal([])
+  list.filter(sinal.handlers(), fn(handler) { handler.events == [name] })
+  |> should.equal([])
 }
 
 pub fn describe_functions_name_the_failure_test() {

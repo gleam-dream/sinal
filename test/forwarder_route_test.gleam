@@ -10,6 +10,7 @@ import gleam/erlang/process
 import gleam/list
 import gleam/string
 import gleeunit/should
+import native
 import sinal
 import sinal/fields
 import sinal/forwarder
@@ -342,17 +343,15 @@ pub fn raising_handler_behind_a_route_never_reaches_the_emitter_test() {
   let failure_listener = ffi.to_dynamic(atom.create("route_raise_failure"))
   let failures = process.new_subject()
   let assert Ok(Nil) =
-    ffi.telemetry_attach_many(
+    native.attach(
       failure_listener,
       [
         [
-          atom.create("telemetry"),
+          atom.create("sinal"),
           atom.create("handler"),
           atom.create("failure"),
         ],
       ],
-      process.self(),
-      ffi.new_token(),
       fn(_, _, _) { process.send(failures, Nil) },
     )
 
@@ -364,6 +363,6 @@ pub fn raising_handler_behind_a_route_never_reaches_the_emitter_test() {
   sinal.emit(after, Nil, Nil)
   process.receive(after_seen, 200) |> should.equal(Ok(fwd_pid))
 
-  let _ = ffi.telemetry_detach(failure_listener)
+  let _ = native.detach(failure_listener)
   forwarder.unroute(prefix)
 }

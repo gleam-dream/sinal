@@ -7,7 +7,7 @@ Sinal keeps a small local microbenchmark program and one retained run of it. The
 
 ## Scope
 
-The program [test/benchmark.gleam](../test/benchmark.gleam) times emission with no handlers, typed synchronous handling, codec work, native spans, route lookup and the diagnostic path of an enum value missing from its list (added after the retained run, so that run has no row for it). It measures no forwarding queue and no other harness.
+The program [test/benchmark.gleam](../test/benchmark.gleam) times emission with no handlers, typed synchronous handling, codec work, native spans, route lookup, the diagnostic path of an enum value missing from its list, fan-out to 1, 10 and 100 typed subscribers beside as many raw native handlers, concurrent emission to 10 subscribers with one emitter per scheduler, and one attach with one detach. The 2026-10-06 run predates the last four workloads. It measures no forwarding queue and no other harness.
 
 ## Method
 
@@ -25,7 +25,24 @@ nix develop --command gleam run -m benchmark
 
 The command prints a fresh run's runtime identity and measurements.
 
-## Retained run
+## Retained runs
+
+### 2026-11-29: subscriber table against `main`
+
+Two runs on 2026-11-29 compare the subscriber table of [ADR 0020](adr/0020-own-subscriptions-in-a-sinal-table-behind-one-bridge-per-event.md) with `main`, where every subscription is a native handler. Both used this change's benchmark program, back to back on one machine. The [raw output](benchmarks/2026-11-29.txt) holds both runs, and the [provenance](benchmarks/2026-11-29-provenance.json) names both commits and the source hashes. A second pair of runs, not retained, agreed with these within about 10%.
+
+| Workload                                                |    `main` | Subscriber table |
+| ------------------------------------------------------- | --------: | ---------------: |
+| Emit to 1 typed subscriber, ns/op (workload 2)          |       237 |              316 |
+| Emit to 1 typed subscriber, ns/op (workload 7, K=1)     |       242 |              321 |
+| Emit to 10 typed subscribers, ns/op                     |     1,885 |            2,057 |
+| Emit to 100 typed subscribers, ns/op                    |    18,533 |           17,444 |
+| Emit to 10 subscribers, 10 concurrent emitters, emits/s | 3,236,352 |        2,644,736 |
+| Attach and detach one subscriber, ns per pair           |     8,111 |            1,948 |
+
+One subscriber costs about 75 ns more per emit, the bridge's table lookup and liveness check; from 10 subscribers on the costs are within run-to-run variation, and concurrent throughput to 10 subscribers is about 15% lower. Attach and detach no longer call the janitor or telemetry's handler table server, and cost about a quarter; finding an existing bridge through the public `telemetry:list_handlers/1` scans the native handler table, so that cost grows with the number of native handlers on the node, which is small in this benchmark. The raw native rows of workload 7 measure `telemetry:execute` with no-op native handlers and are the same on both. The environment was Gleam 1.19.2, Erlang/OTP 29, ERTS 17.1.1 and telemetry 1.4.2 on an Apple M4 with 10 BEAM schedulers under macOS; frequency and competing load were not recorded.
+
+### 2026-10-06
 
 One run on 2026-10-06 used [test/benchmark.gleam](../test/benchmark.gleam). The [raw output](benchmarks/2026-10-06.txt) and [source hashes](benchmarks/2026-10-06-provenance.json) identify the measured inputs.
 
@@ -38,7 +55,7 @@ One run on 2026-10-06 used [test/benchmark.gleam](../test/benchmark.gleam). The 
 | Emit a three-segment name with no handlers and no routes                     |            10,000 |           50,000 |           290 | Not reported |
 | Emit the same name with one route on an unrelated prefix                     |   None separately |           50,000 |           387 | Not reported |
 
-## Environment
+#### Environment
 
 The run used Gleam 1.18.1, Erlang/OTP 28, ERTS 16.4.0.6 and telemetry 1.4.2 on aarch64 Linux, with four BEAM schedulers. The available CPU identification is four ARM Cortex-A76 cores, with a reported maximum clock of 2.4 GHz. CPU frequency and competing load during the run were not recorded.
 
