@@ -89,7 +89,11 @@ gate(Active, Closing) ->
             Monitor = erlang:monitor(process, Pid),
             Pid ! go,
             gate(Active#{Pid => Monitor}, Closing);
-        {done, Pid} ->
+        {done, _Pid, exiting} ->
+            %% An owner on its way out stays active until it is gone, so
+            %% `close` never completes while its subscriptions can still run.
+            gate(Active, Closing);
+        {done, Pid, staying} ->
             case Active of
                 #{Pid := Monitor} -> erlang:demonitor(Monitor, [flush]);
                 _ -> ok
@@ -107,11 +111,14 @@ settle(Active, Closing) when Closing =/= none, map_size(Active) =:= 0 ->
 settle(Active, Closing) ->
     gate(Active, Closing).
 
+%% Runs Action while the gate admits changes. Action returns
+%% `{exiting, Result}` when the owner exits right after it, else
+%% `{staying, Result}`.
 act(Gate, Action) ->
     Gate ! {act, self()},
     receive go -> ok end,
-    Result = Action(),
-    Gate ! {done, self()},
+    {Fate, Result} = Action(),
+    Gate ! {done, self(), Fate},
     Result.
 
 running(Stop) -> erlang:monotonic_time(millisecond) < Stop.
@@ -171,7 +178,7 @@ owner(State) ->
                        Label <- [label()],
                        {ok, Token, Attachment} <- [attach(State, Event, {label, Label})]],
         [ets:insert(Expected, {Token, self(), Event, Label}) || {Token, _, Event, Label} <- Attached],
-        Attached
+        {staying, Attached}
     end),
     timer:sleep(rand:uniform(200)),
     Exits = act(Gate, fun() ->
@@ -194,9 +201,9 @@ owner(State) ->
             1 ->
                 [ets:delete(Expected, T) || {T, _, _, _} <- Mine],
                 ets:delete(Owners, self()),
-                true;
+                {exiting, true};
             _ ->
-                false
+                {staying, false}
         end
     end),
     case Exits of
@@ -217,7 +224,7 @@ killer(State, Stop) ->
                     ok;
                 List ->
                     {Pid} = lists:nth(rand:uniform(length(List)), List),
-                    exit(Pid, kill),
+                    kill_and_await(Pid),
                     count(owners_killed),
                     ets:delete(Owners, Pid),
                     ets:match_delete(Expected, {'_', Pid, '_', '_'})
@@ -254,7 +261,7 @@ racer(State, Stop) ->
                         {detached, Pid, {error, nil}} -> violation(racer_detach_refused)
                     end;
                 2 ->
-                    exit(Pid, kill)
+                    kill_and_await(Pid)
             end,
             racer(State, Stop);
         false ->
