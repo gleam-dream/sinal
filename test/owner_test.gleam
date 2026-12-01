@@ -320,11 +320,12 @@ pub fn an_attach_does_not_wait_for_a_suspended_janitor_test() {
   suspend(janitor)
   let owner = owner_of(counting(event, seen))
   sinal.emit(event, 1, Nil)
-  process.receive(seen, 0) |> should.equal(Ok(1))
-
+  let delivered = process.receive(seen, 0)
   trace_receives(janitor)
   kill_and_await(owner)
   resume(janitor)
+
+  delivered |> should.equal(Ok(1))
   settle(janitor, owner)
   list.filter(sinal.handlers(), fn(handler) { handler.owner == owner })
   |> should.equal([])

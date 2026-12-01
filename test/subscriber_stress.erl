@@ -7,11 +7,14 @@
 %% the table holder are killed, and bridges are detached from outside.
 %%
 %% `run/2` returns the violations it found, empty when every check holds:
+%% - every worker ends normally, and every detach of a live attachment
+%%   returns `Ok(Nil)`;
 %% - a callback whose attach raised never runs;
-%% - once the faults stop and the janitor has swept, every subscription of
-%%   a live owner is listed and delivers, no detached or dead owner's
-%%   callback runs, every event with subscribers has a bridge, and killing
-%%   every owner leaves no subscription.
+%% - once the faults stop, the owners park and the janitor has swept, every
+%%   subscription of a live owner is in `sinal.handlers()` with its label,
+%%   event and owner and delivers, no detached or dead owner's callback
+%%   runs, every listed event has a bridge, and killing every owner leaves
+%%   no subscription.
 %%
 %% The janitor and the holder are killed at most once every 3.5 s together,
 %% inside the application supervisor's default restart tolerance.
@@ -28,7 +31,8 @@ run(DurationMs, Seed) ->
     Tables = [ets:new(stress, [public, set, {write_concurrency, true}]) || _ <- lists:seq(1, 4)],
     [Ran, Failed, Expected, Owners] = Tables,
     ets:new(subscriber_stress_counts, [public, named_table, set, {write_concurrency, true}]),
-    State = #{ran => Ran, failed => Failed, expected => Expected, owners => Owners, ref => Ref},
+    Gate = spawn(fun() -> gate() end),
+    State = #{ran => Ran, failed => Failed, expected => Expected, owners => Owners, ref => Ref, gate => Gate},
     Stop = erlang:monotonic_time(millisecond) + DurationMs,
     Workers =
         [spawn_seeded(fun() -> emitter(Stop) end) || _ <- lists:seq(1, 4)] ++
@@ -38,10 +42,15 @@ run(DurationMs, Seed) ->
             [spawn_seeded(fun() -> bridge_detacher(Stop) end),
              spawn_seeded(fun() -> infrastructure_killer(Stop) end),
              spawn_seeded(fun() -> suspender(Stop) end)],
-    [await(Worker) || Worker <- Workers],
+    Stopped = [{Worker, await(Worker)} || Worker <- Workers],
     _ = sys:resume(telemetry_handler_table),
     _ = sys:get_state(telemetry_handler_table),
-    Violations = quiesce(State),
+    Abnormal = [Reason || {_, Reason} <- Stopped, Reason =/= normal],
+    Violations =
+        [{worker_exited, Abnormal} || Abnormal =/= []] ++
+            [{Kind, N} || {{violation, Kind}, N} <- ets:tab2list(subscriber_stress_counts)] ++
+            quiesce(State),
+    exit(Gate, kill),
     io:format("subscriber_stress seed=~p ~p~n", [Seed, lists:sort(ets:tab2list(subscriber_stress_counts))]),
     [ets:delete(Table) || Table <- [subscriber_stress_counts | Tables]],
     Violations.
@@ -55,7 +64,41 @@ spawn_seeded(Fun) ->
     Pid.
 
 await(Pid) ->
-    receive {'DOWN', _, process, Pid, _} -> ok end.
+    receive {'DOWN', _, process, Pid, Reason} -> Reason end.
+
+violation(Kind) ->
+    count({violation, Kind}).
+
+%% Kills Pid and returns once it has exited.
+kill_and_await(Pid) ->
+    Monitor = erlang:monitor(process, Pid),
+    exit(Pid, kill),
+    receive {'DOWN', Monitor, process, Pid, _} -> ok end.
+
+%% Serializes the owners' actions after their attach (detach, exit) with the
+%% final check: `close` waits for the running action, then grants no more,
+%% so every owner still alive stays as the snapshot finds it.
+gate() ->
+    receive
+        {act, Pid} ->
+            Monitor = erlang:monitor(process, Pid),
+            Pid ! go,
+            receive
+                {done, Pid} -> erlang:demonitor(Monitor, [flush]);
+                {'DOWN', Monitor, process, Pid, _} -> ok
+            end,
+            gate();
+        {close, From} ->
+            From ! closed,
+            receive never -> ok end
+    end.
+
+act(Gate, Action) ->
+    Gate ! {act, self()},
+    receive go -> ok end,
+    Result = Action(),
+    Gate ! {done, self()},
+    Result.
 
 running(Stop) -> erlang:monotonic_time(millisecond) < Stop.
 
@@ -73,14 +116,14 @@ emitter(Stop) ->
 callback(Ran, Token) ->
     fun(_N, _Metadata) -> ets:insert(Ran, {Token}), nil end.
 
-attach(State, Event, Id) ->
+attach(State, Event, Name) ->
     #{ran := Ran, failed := Failed} = State,
     Token = make_ref(),
     Subscription0 = sinal:subscription(Event, callback(Ran, Token)),
     Subscription =
-        case Id of
-            none -> Subscription0;
-            _ -> sinal:with_id(Subscription0, Id)
+        case Name of
+            {label, Label} -> sinal:with_label(Subscription0, Label);
+            {id, Id} -> sinal:with_id(Subscription0, Id)
         end,
     try sinal:attach(Subscription) of
         {ok, Attachment} -> count(attached), {ok, Token, Attachment};
@@ -106,32 +149,46 @@ spawner(State, Stop) ->
     end.
 
 owner(State) ->
-    #{expected := Expected, owners := Owners} = State,
-    Mine = [{Token, Attachment, Event}
+    #{expected := Expected, owners := Owners, gate := Gate} = State,
+    Mine = [{Token, Attachment, Event, Label}
             || _ <- lists:seq(1, rand:uniform(4)),
                Event <- [random_event()],
-               {ok, Token, Attachment} <- [attach(State, Event, none)]],
-    [ets:insert(Expected, {Token, self(), Event}) || {Token, _, Event} <- Mine],
+               Label <- [label()],
+               {ok, Token, Attachment} <- [attach(State, Event, {label, Label})]],
+    [ets:insert(Expected, {Token, self(), Event, Label}) || {Token, _, Event, Label} <- Mine],
     timer:sleep(rand:uniform(200)),
-    case Mine of
-        [{Token, Attachment, _} | _] ->
-            case rand:uniform(2) of
-                1 ->
-                    ets:delete(Expected, Token),
-                    {ok, nil} = sinal:detach(Attachment);
-                2 ->
-                    ok
-            end;
-        [] ->
-            ok
-    end,
-    case rand:uniform(3) of
-        1 ->
-            [ets:delete(Expected, T) || {T, _, _} <- Mine],
-            ets:delete(Owners, self());
-        _ ->
-            receive never -> ok end
+    Exits = act(Gate, fun() ->
+        case Mine of
+            [{Token, Attachment, _, _} | _] ->
+                case rand:uniform(2) of
+                    1 ->
+                        ets:delete(Expected, Token),
+                        case sinal:detach(Attachment) of
+                            {ok, nil} -> ok;
+                            {error, nil} -> violation(own_detach_refused)
+                        end;
+                    2 ->
+                        ok
+                end;
+            [] ->
+                ok
+        end,
+        case rand:uniform(3) of
+            1 ->
+                [ets:delete(Expected, T) || {T, _, _, _} <- Mine],
+                ets:delete(Owners, self()),
+                true;
+            _ ->
+                false
+        end
+    end),
+    case Exits of
+        true -> ok;
+        false -> receive never -> ok end
     end.
+
+label() ->
+    <<"subscriber_stress_", (integer_to_binary(erlang:unique_integer([positive])))/binary>>.
 
 killer(State, Stop) ->
     #{owners := Owners, expected := Expected} = State,
@@ -146,7 +203,7 @@ killer(State, Stop) ->
                     exit(Pid, kill),
                     count(owners_killed),
                     ets:delete(Owners, Pid),
-                    ets:match_delete(Expected, {'_', Pid, '_'})
+                    ets:match_delete(Expected, {'_', Pid, '_', '_'})
             end,
             killer(State, Stop);
         false ->
@@ -161,19 +218,26 @@ racer(State, Stop) ->
             Event = event(rand:uniform(3)),
             Self = self(),
             Pid = spawn(fun() ->
-                            Result = attach(State, Event, Id),
+                            Result = attach(State, Event, {id, Id}),
                             Self ! {attached, self(), Result},
                             receive detach -> ok end,
-                            case Result of
-                                {ok, _, Attachment} -> sinal:detach(Attachment);
-                                _ -> ok
-                            end,
-                            Self ! {detached, self()}
+                            Detached =
+                                case Result of
+                                    {ok, _, Attachment} -> sinal:detach(Attachment);
+                                    _ -> {ok, nil}
+                                end,
+                            Self ! {detached, self(), Detached}
                         end),
             receive {attached, Pid, _} -> ok end,
             case rand:uniform(2) of
-                1 -> Pid ! detach, receive {detached, Pid} -> ok end;
-                2 -> exit(Pid, kill)
+                1 ->
+                    Pid ! detach,
+                    receive
+                        {detached, Pid, {ok, nil}} -> ok;
+                        {detached, Pid, {error, nil}} -> violation(racer_detach_refused)
+                    end;
+                2 ->
+                    exit(Pid, kill)
             end,
             racer(State, Stop);
         false ->
@@ -186,7 +250,9 @@ bridge_detacher(Stop) ->
             timer:sleep(rand:uniform(500)),
             [_, Segment] = name(rand:uniform(?EVENTS)),
             EventName = [subscriber_stress, binary_to_atom(Segment)],
-            spawn(fun() -> telemetry:detach({sinal_bridge, EventName}) end),
+            %% Joined before the next fault, so no detach outlives the run.
+            {Detacher, _} = spawn_monitor(fun() -> telemetry:detach({sinal_bridge, EventName}) end),
+            await(Detacher),
             count(bridge_detaches),
             bridge_detacher(Stop);
         false ->
@@ -226,27 +292,39 @@ suspender(Stop) ->
     end.
 
 quiesce(State) ->
-    #{ran := Ran, failed := Failed, expected := Expected, owners := Owners} = State,
+    #{ran := Ran, failed := Failed, expected := Expected, owners := Owners, gate := Gate} = State,
     FailedRan = [Token || {Token} <- ets:tab2list(Failed), ets:member(Ran, Token)],
+    %% Owners park: none detaches or exits between the snapshot and the probe.
+    Gate ! {close, self()},
+    receive closed -> ok end,
     await_janitor(),
     nil = 'sinal@internal@janitor':sweep(),
     ets:delete_all_objects(Ran),
-    Live = [{Token, Event} || {Token, Pid, Event} <- ets:tab2list(Expected), is_process_alive(Pid)],
+    Live = [{Token, Pid, Event, Label} || {Token, Pid, Event, Label} <- ets:tab2list(Expected),
+                                          is_process_alive(Pid)],
+    Listed = stress_handlers(),
+    Unlisted = [Label || {_, Pid, Event, Label} <- Live,
+                         not lists:member({handler, {labelled, Label}, [event_name(Event)], Pid}, Listed)],
     [sinal:emit(event(N), 1, nil) || N <- lists:seq(1, ?EVENTS)],
-    Silent = [Token || {Token, _} <- Live, not ets:member(Ran, Token)],
-    LiveTokens = [Token || {Token, _} <- Live],
+    Silent = [Token || {Token, _, _, _} <- Live, not ets:member(Ran, Token)],
+    LiveTokens = [Token || {Token, _, _, _} <- Live],
     Stray = [Token || {Token} <- ets:tab2list(Ran), not lists:member(Token, LiveTokens)],
-    Unbridged = [Name || {_, Names, _} <- stress_registrations(), Name <- Names,
+    Unbridged = [Name || {handler, _, Names, _} <- Listed, Name <- Names,
                          not bridged(Name)],
-    [exit(Pid, kill) || {Pid} <- ets:tab2list(Owners)],
-    [exit(Pid, kill) || {_, Pid, _} <- ets:tab2list(Expected)],
+    Survivors = [Pid || {Pid} <- ets:tab2list(Owners)] ++ [Pid || {_, Pid, _, _} <- ets:tab2list(Expected)],
+    [kill_and_await(Pid) || Pid <- lists:usort(Survivors)],
     nil = 'sinal@internal@janitor':sweep(),
-    Left = stress_registrations(),
+    Left = stress_handlers(),
     [{failed_attach_ran, length(FailedRan)} || FailedRan =/= []] ++
+        [{live_subscription_unlisted, length(Unlisted)} || Unlisted =/= []] ++
         [{live_subscription_silent, length(Silent)} || Silent =/= []] ++
         [{detached_or_dead_ran, length(Stray)} || Stray =/= []] ++
         [{event_without_bridge, lists:usort(Unbridged)} || Unbridged =/= []] ++
         [{left_after_all_owners_exited, length(Left)} || Left =/= []].
+
+event_name(Event) ->
+    [<<"subscriber_stress">>, _] = Name = sinal:name(Event),
+    Name.
 
 await_janitor() ->
     case whereis(sinal_janitor) of
@@ -254,8 +332,10 @@ await_janitor() ->
         _ -> ok
     end.
 
-stress_registrations() ->
-    [R || {_, [[subscriber_stress | _] | _], _} = R <- sinal_subscribers_ffi:registrations()].
+%% Sinal's public listing of this run's subscriptions.
+stress_handlers() ->
+    [H || {handler, _, [[<<"subscriber_stress">>, _] | _], _} = H <- sinal:handlers()].
 
 bridged(Name) ->
-    lists:any(fun(#{id := Id}) -> Id =:= {sinal_bridge, Name} end, telemetry:list_handlers(Name)).
+    EventName = [binary_to_atom(Segment) || Segment <- Name],
+    lists:any(fun(#{id := Id}) -> Id =:= {sinal_bridge, EventName} end, telemetry:list_handlers(EventName)).

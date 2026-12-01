@@ -3,6 +3,7 @@ import gleam/erlang/process
 import gleam/list
 import gleam/otp/actor
 import gleam/otp/supervision
+import gleam/string
 import gleeunit/should
 import native
 import sinal
@@ -676,20 +677,36 @@ pub fn restart_under_load_never_inflates_capacity_test() {
 
 /// Sends `marker` through the forwarder until it is admitted, then waits
 /// for its delivery: every event admitted before it has been dispatched.
+/// Gives up after about 2 s of refusals, with the last one, so a forwarder
+/// whose capacity stays full fails the test instead of stalling it.
 fn await_drained(
   fwd: forwarder.Forwarder,
   marker: sinal.Event(Nil, Nil),
   drained: process.Subject(Nil),
+) -> Nil {
+  await_drained_within(fwd, marker, drained, 2000)
+}
+
+fn await_drained_within(
+  fwd: forwarder.Forwarder,
+  marker: sinal.Event(Nil, Nil),
+  drained: process.Subject(Nil),
+  attempts: Int,
 ) -> Nil {
   case forwarder.emit(fwd, marker, Nil, Nil) {
     Ok(Nil) -> {
       let assert Ok(Nil) = process.receive(drained, 2000)
       Nil
     }
+    Error(refusal) if attempts <= 1 ->
+      panic as {
+        "the forwarder kept refusing the drain marker: "
+        <> string.inspect(refusal)
+      }
     Error(_) -> {
       // A full forwarder admits again once it dispatches; retry.
       process.sleep(1)
-      await_drained(fwd, marker, drained)
+      await_drained_within(fwd, marker, drained, attempts - 1)
     }
   }
 }
