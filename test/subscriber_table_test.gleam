@@ -8,6 +8,8 @@ import gleam/dynamic.{type Dynamic}
 import gleam/erlang/atom.{type Atom}
 import gleam/erlang/process.{type Pid}
 import gleam/list
+import gleam/option.{type Option, None, Some}
+import gleam/string
 import gleeunit/should
 import sinal
 import sinal/fields
@@ -409,7 +411,17 @@ pub fn an_attach_across_a_sinal_restart_leaves_no_hidden_subscription_test() {
       process.sleep_forever()
     })
   // The reservation is listed before the attach asks for the bridge.
-  await_listed("subscriber_table_restarted")
+  case await_listed("subscriber_table_restarted", reported, 2000) {
+    Ok(Nil) -> Nil
+    Error(early) -> {
+      resume_handler_table()
+      kill_and_await(attacher)
+      panic as {
+        "the attach ended before its reservation was listed: "
+        <> string.inspect(early)
+      }
+    }
+  }
   restart_sinal()
   resume_handler_table()
   let assert Ok(outcome) = process.receive(reported, 5000)
@@ -424,12 +436,21 @@ pub fn an_attach_across_a_sinal_restart_leaves_no_hidden_subscription_test() {
   kill_and_await(attacher)
 }
 
-fn await_listed(id: String) -> Nil {
-  case listed(id) {
-    True -> Nil
-    False -> {
+/// Waits up to about `attempts` milliseconds for `id` to be listed. Returns
+/// the attach outcome instead when the attach ends first, or `Nil` after
+/// the deadline.
+fn await_listed(
+  id: String,
+  reported: process.Subject(Captured(a)),
+  attempts: Int,
+) -> Result(Nil, Option(Captured(a))) {
+  case listed(id), process.receive(reported, 0) {
+    True, _ -> Ok(Nil)
+    False, Ok(outcome) -> Error(Some(outcome))
+    False, Error(Nil) if attempts <= 0 -> Error(None)
+    False, Error(Nil) -> {
       process.sleep(1)
-      await_listed(id)
+      await_listed(id, reported, attempts - 1)
     }
   }
 }

@@ -46,10 +46,12 @@ run(DurationMs, Seed) ->
     _ = sys:resume(telemetry_handler_table),
     _ = sys:get_state(telemetry_handler_table),
     Abnormal = [Reason || {_, Reason} <- Stopped, Reason =/= normal],
+    Checked = quiesce(State),
+    %% Read after `quiesce`, which waits for the owners' last actions.
     Violations =
         [{worker_exited, Abnormal} || Abnormal =/= []] ++
             [{Kind, N} || {{violation, Kind}, N} <- ets:tab2list(subscriber_stress_counts)] ++
-            quiesce(State),
+            Checked,
     exit(Gate, kill),
     io:format("subscriber_stress seed=~p ~p~n", [Seed, lists:sort(ets:tab2list(subscriber_stress_counts))]),
     [ets:delete(Table) || Table <- [subscriber_stress_counts | Tables]],
@@ -75,23 +77,35 @@ kill_and_await(Pid) ->
     exit(Pid, kill),
     receive {'DOWN', Monitor, process, Pid, _} -> ok end.
 
-%% Serializes the owners' actions after their attach (detach, exit) with the
-%% final check: `close` waits for the running action, then grants no more,
-%% so every owner still alive stays as the snapshot finds it.
+%% Lets owners change their subscriptions (attach, detach, exit) only while
+%% the run is open. `close` waits for every change in progress, then admits
+%% no more, so every owner still alive stays as the snapshot finds it.
 gate() ->
+    gate(#{}, none).
+
+gate(Active, Closing) ->
     receive
-        {act, Pid} ->
+        {act, Pid} when Closing =:= none ->
             Monitor = erlang:monitor(process, Pid),
             Pid ! go,
-            receive
-                {done, Pid} -> erlang:demonitor(Monitor, [flush]);
-                {'DOWN', Monitor, process, Pid, _} -> ok
+            gate(Active#{Pid => Monitor}, Closing);
+        {done, Pid} ->
+            case Active of
+                #{Pid := Monitor} -> erlang:demonitor(Monitor, [flush]);
+                _ -> ok
             end,
-            gate();
+            settle(maps:remove(Pid, Active), Closing);
+        {'DOWN', _, process, Pid, _} ->
+            settle(maps:remove(Pid, Active), Closing);
         {close, From} ->
-            From ! closed,
-            receive never -> ok end
+            settle(Active, From)
     end.
+
+settle(Active, Closing) when Closing =/= none, map_size(Active) =:= 0 ->
+    Closing ! closed,
+    receive never -> ok end;
+settle(Active, Closing) ->
+    gate(Active, Closing).
 
 act(Gate, Action) ->
     Gate ! {act, self()},
@@ -150,12 +164,15 @@ spawner(State, Stop) ->
 
 owner(State) ->
     #{expected := Expected, owners := Owners, gate := Gate} = State,
-    Mine = [{Token, Attachment, Event, Label}
-            || _ <- lists:seq(1, rand:uniform(4)),
-               Event <- [random_event()],
-               Label <- [label()],
-               {ok, Token, Attachment} <- [attach(State, Event, {label, Label})]],
-    [ets:insert(Expected, {Token, self(), Event, Label}) || {Token, _, Event, Label} <- Mine],
+    Mine = act(Gate, fun() ->
+        Attached = [{Token, Attachment, Event, Label}
+                    || _ <- lists:seq(1, rand:uniform(4)),
+                       Event <- [random_event()],
+                       Label <- [label()],
+                       {ok, Token, Attachment} <- [attach(State, Event, {label, Label})]],
+        [ets:insert(Expected, {Token, self(), Event, Label}) || {Token, _, Event, Label} <- Attached],
+        Attached
+    end),
     timer:sleep(rand:uniform(200)),
     Exits = act(Gate, fun() ->
         case Mine of
