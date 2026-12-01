@@ -84,7 +84,7 @@
           interface: [A custom field supplies a typed encoder and dynamic decoder; a typed handler supplies a fallible callback and failure observer before installation.],
           interactions: [Sinal owns naming admission, map classification, event selection, installation and native failure semantics.],
           invariants: [Caller extensions must not dynamically select keys, rely on decoder effects, change process placement or bypass the descriptor's map boundary.],
-          failure: [Custom callback or codec exceptions remain native exceptions; typed handler errors retain caller e and native removal. Captured data can appear in native failure configuration.],
+          failure: [Custom codec exceptions remain native exceptions in the producer; a callback exception or typed handler error removes the registration through Sinal's bridge and retains caller e for the failure observer. Exception details can expose application data, and the public subscriber table exposes captured closures to native code.],
         ),
       )
       #points(
