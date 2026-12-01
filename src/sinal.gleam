@@ -99,7 +99,10 @@
 //// list them still delivers. Without `telemetry`, `emit` reaches no
 //// handler. Stopping `telemetry` removes the bridges but not the
 //// subscriptions: they deliver again once the janitor's sweep, or the next
-//// attach to their event, attaches the bridge again.
+//// attach to their event, attaches the bridge again. Do not stop
+//// `telemetry` yourself: it holds every native handler on the node, and
+//// Sinal restores only its own bridges. Handlers that other libraries
+//// attached with native `:telemetry.attach` are lost until they attach again.
 
 import gleam/dynamic.{type Dynamic}
 import gleam/erlang/atom.{type Atom}

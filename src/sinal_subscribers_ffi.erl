@@ -101,7 +101,7 @@ reserve(Id, Token, Owner, EventNames) ->
     end.
 
 %% Starts the sinal application, which creates the tables, when it is not
-%% running. The telemetry application is started by `attach_bridge` when a
+%% running. The telemetry application is started by `ensure_bridge` when a
 %% bridge attach finds it stopped.
 ensure_started() ->
     case ets:whereis(?SUBSCRIBERS) of
