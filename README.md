@@ -3,7 +3,7 @@
 > **Sinal 0.3.0 is a breaking release for native `:telemetry` callers.** Read the [migration guide](https://github.com/gleam-dream/sinal/blob/main/docs/MIGRATION.md) before you upgrade from 0.2. The Gleam API only gains `sinal.handlers`.
 >
 > - `:telemetry.list_handlers/1` shows one Sinal bridge per event; list subscriptions with `sinal.handlers()`.
-> - A `with_id` id is not a native handler id, so `:telemetry.detach/1` does not find it. Detach with `sinal.detach`.
+> - A `with_id` id is not a native handler id: `:telemetry.detach/1` cannot detach the Sinal subscription, and removes a native handler that uses the same id if there is one. Detach with `sinal.detach`.
 > - A failing handler is reported as `[sinal, handler, failure]`, not `[telemetry, handler, failure]`.
 > - Depend on `sinal >= 0.3.0 and < 0.4.0`.
 
