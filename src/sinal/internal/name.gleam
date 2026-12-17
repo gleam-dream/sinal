@@ -3,6 +3,7 @@
 //// breaks the grammar is a programmer error and panics with the offending
 //// value.
 
+import gleam/bit_array
 import gleam/erlang/atom.{type Atom}
 import gleam/string
 
@@ -36,7 +37,7 @@ pub fn is_valid(value: String) -> Bool {
   case value {
     "" -> False
     _ ->
-      case string.byte_size(value) > 63 {
+      case bit_array.byte_size(bit_array.from_string(value)) > 63 {
         True -> False
         False -> valid_bytes(<<value:utf8>>, True)
       }

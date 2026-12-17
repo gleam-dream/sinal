@@ -58,11 +58,11 @@
 //// A correlation identifies one unit of work, so it has unbounded
 //// cardinality: never use it as a metric tag.
 
+import gleam/bit_array
 import gleam/dynamic
 import gleam/dynamic/decode
 import gleam/int
 import gleam/option.{type Option}
-import gleam/string
 import sinal/fields
 
 /// The largest correlation, in bytes.
@@ -88,7 +88,7 @@ pub type CorrelationError {
 /// look up as sent. To derive a correlation from an application key of any
 /// length, which must never fall back to `unique()`, use `from_key`.
 pub fn from_string(value: String) -> Result(Correlation, CorrelationError) {
-  let bytes = string.byte_size(value)
+  let bytes = bit_array.byte_size(bit_array.from_string(value))
   case bytes {
     0 -> Error(EmptyCorrelation)
     _ if bytes > max_bytes -> Error(CorrelationTooLong(bytes:, max_bytes:))
