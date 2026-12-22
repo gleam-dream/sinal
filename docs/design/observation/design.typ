@@ -472,7 +472,7 @@
         #then[the registration remains when its failure observer returns normally]
       ]
     ]
-    #notes(title: "Implementation and public consumer evidence")[#lnk("../../../src/sinal/correlation.gleam")[Correlation] and #lnk("../../../test/correlation_test.gleam")[byte bounds and field interoperability] define the package boundary.]
+    #notes(title: "Implementation and public consumer evidence")[#lnk("../../../src/sinal/correlation.gleam")[Correlation] and #lnk("../../../test/correlation_test.gleam")[byte bounds and field interoperability] define the package boundary. The support_desk consumer carries a required ticket correlation across Fabric, Saga, HTTP Gun and LLM Wire; SSO Portal uses optional package values and labelled handlers rather than inferring identity from execution processes.]
   ])
   #section(title: "Native spans", lead: "The producer owns timing; routes own where the span's handlers run.", body: [
     #answers(title: "Span contracts", accent: accent,

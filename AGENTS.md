@@ -17,6 +17,7 @@
 - `gleam run -m benchmark`: the optional benchmark program.
 - `cd examples/usage && gleam build --warnings-as-errors && gleam test` (and `gleam run`): the compiled usage examples; both gate profiles run them after the package tests.
 - `gleam run -m stress_test`, `python3 dev/check_forwarder.py` (with `--scenario startup`, `delayed_sender` or `delayed_drop`): the native checks.
+- After design changes, render and run the imported design check.
 
 ## Constraints
 

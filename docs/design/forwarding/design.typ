@@ -141,7 +141,7 @@
         #then[one selected destination receives the admission attempt]
       ]
       #points(
-        [#adr(3) records the ordinary route-aware path and refusal policy.],
+        [#adr(3) records the ordinary route-aware path and refusal policy. The SSO Portal consumer supervises a forwarder and routes HTTP Gun's prefix once; Grind independently owns runtime-local forwarders and can retain its direct refusal boundary.],
       )
     ]
     #notes(title: "Implementation and operational evidence")[#lnk("../../../src/sinal/forwarder.gleam")[Forwarder], #lnk("../../../src/sinal_forwarder_ffi.erl")[incarnation publication and atomics], #lnk("../../../src/sinal/internal/route.gleam")[route port], #lnk("../../../test/forwarder_test.gleam")[capacity/restart tests], #lnk("../../../test/forwarder_route_test.gleam")[route tests] and #lnk("../../../dev/check_forwarder.py")[barrier race probes] own these guarantees.]
