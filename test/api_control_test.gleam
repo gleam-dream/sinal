@@ -274,40 +274,6 @@ pub fn span_duration_conversion_is_explicit_test() {
   sinal.detach(attachment) |> should.equal(Ok(Nil))
 }
 
-pub fn span_run_preserves_native_work_exception_test() {
-  let definition =
-    span.define(
-      ["api_control", "work_throw"],
-      start_metadata: fields.empty(),
-      stop_measurements: fields.empty(),
-      stop_metadata: fields.empty(),
-    )
-  let events = span.events(definition)
-  let reason_subject = process.new_subject()
-  let attachment =
-    sinal.observe(events.exception, fn(_, metadata) {
-      process.send(reason_subject, span.reason_to_dynamic(metadata.reason))
-    })
-  let caught =
-    catch_exception(fn() {
-      span.run(definition, Nil, fn() { raise_test_throw("original_span_throw") })
-    })
-  case caught {
-    CaughtException(class, reason, stacktrace) -> {
-      class |> should.equal("throw")
-      term_equals(reason, ffi.to_dynamic("original_span_throw"))
-      |> should.equal(True)
-      has_origin_frame(stacktrace, "scope_test_ffi", "raise_test_throw")
-      |> should.equal(True)
-    }
-    Returned(_) -> panic as "expected original work throw"
-  }
-  let assert Ok(event_reason) = process.receive(reason_subject, 100)
-  term_equals(event_reason, ffi.to_dynamic("original_span_throw"))
-  |> should.equal(True)
-  sinal.detach(attachment) |> should.equal(Ok(Nil))
-}
-
 // Every handler gets a fresh id, so two observers of one event coexist
 // without the caller naming them. The event's native bridge is the
 // exported `sinal_subscribers_ffi:bridge/4`, which keeps native telemetry

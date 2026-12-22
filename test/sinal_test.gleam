@@ -814,9 +814,6 @@ fn raise_test_exit(reason: a) -> b
 @external(erlang, "scope_test_ffi", "raise_test_throw")
 fn raise_test_throw(reason: a) -> b
 
-@external(erlang, "scope_test_ffi", "is_stacktrace_list")
-fn is_stacktrace_list(stacktrace: Dynamic) -> Bool
-
 @external(erlang, "scope_test_ffi", "decode_failure_event")
 fn decode_failure_event(
   measurements: Dynamic,
@@ -854,6 +851,36 @@ fn has_origin_frame(
   function: String,
 ) -> Bool
 
+const exception_classes = ["error", "exit", "throw"]
+
+/// Raises `reason` with `class`, from `raise_test_<class>`.
+fn raise_as(class: String, reason: String) -> a {
+  case class {
+    "error" -> raise_test_error(reason)
+    "exit" -> raise_test_exit(reason)
+    _ -> raise_test_throw(reason)
+  }
+}
+
+/// Checks that `caught` is the exception `raise_as` raised, with the frame
+/// that raised it, and returns its stacktrace.
+fn assert_original_exception(
+  caught: CatchOutcome(a),
+  class: String,
+  reason: String,
+) -> Dynamic {
+  let assert CaughtException(caught_class, caught_reason, stacktrace) = caught
+    as { "expected an exception of class " <> class }
+  #(caught_class, caught_reason)
+  |> should.equal(#(class, ffi.to_dynamic(reason)))
+  #(
+    class,
+    has_origin_frame(stacktrace, "scope_test_ffi", "raise_test_" <> class),
+  )
+  |> should.equal(#(class, True))
+  stacktrace
+}
+
 fn with_handler(
   event: sinal.Event(m, d),
   handler: fn(sinal.Event(m, d), m, d) -> Result(Nil, e),
@@ -866,218 +893,67 @@ fn with_handler(
 }
 
 pub fn scoped_lifetime_exceptional_work_cleanup_and_reraise_test() {
-  let empty = fields.empty()
-  let ev_name = ["scope", "exceptional"]
-  let ev = sinal.event(ev_name, empty, empty)
-
-  // 1. erlang:error/1 fidelity
-  let subject_err = process.new_subject()
-  let handler_err = fn(_, _, _) {
-    process.send(subject_err, "called_before_crash")
+  let ev = sinal.event(["scope", "exceptional"], fields.empty(), fields.empty())
+  use class <- list.each(exception_classes)
+  let reason = "work_failure_" <> class
+  let called = process.new_subject()
+  let original = process.new_subject()
+  let handler = fn(_, _, _) {
+    process.send(called, class)
     Ok(Nil)
   }
-  let original = process.new_subject()
-  let caught_err =
+  let caught =
     catch_exception(fn() {
-      with_handler(ev, handler_err, fn(_) { Nil }, fn() {
+      with_handler(ev, handler, fn(_) { Nil }, fn() {
         sinal.emit(ev, Nil, Nil)
-        observe_exception(
-          fn() { raise_test_error("work_failure_error") },
-          fn(exception) { process.send(original, exception) },
-        )
+        observe_exception(fn() { raise_as(class, reason) }, process.send(
+          original,
+          _,
+        ))
       })
     })
-  let assert Ok(original_exception) = process.receive(original, 100)
-  term_equals(original_exception, ffi.to_dynamic(caught_err)) |> should.be_true
-  case caught_err {
-    CaughtException(class, reason, stacktrace) -> {
-      class |> should.equal("error")
-      term_equals(reason, ffi.to_dynamic("work_failure_error"))
-      |> should.equal(True)
-      is_stacktrace_list(stacktrace) |> should.equal(True)
-      has_origin_frame(stacktrace, "scope_test_ffi", "raise_test_error")
-      |> should.equal(True)
-    }
-    Returned(_) -> panic as "expected caught error exception"
-  }
-  process.receive(subject_err, 100) |> should.equal(Ok("called_before_crash"))
-  sinal.emit(ev, Nil, Nil)
-  process.receive(subject_err, 50) |> should.be_error()
+  assert_original_exception(caught, class, reason)
+  #(class, process.receive(original, 0))
+  |> should.equal(#(class, Ok(ffi.to_dynamic(caught))))
 
-  // 2. erlang:exit/1 fidelity
-  let subject_exit = process.new_subject()
-  let handler_exit = fn(_, _, _) {
-    process.send(subject_exit, "called_before_exit")
-    Ok(Nil)
-  }
-  let original = process.new_subject()
-  let caught_exit =
-    catch_exception(fn() {
-      with_handler(ev, handler_exit, fn(_) { Nil }, fn() {
-        sinal.emit(ev, Nil, Nil)
-        observe_exception(
-          fn() { raise_test_exit("work_failure_exit") },
-          fn(exception) { process.send(original, exception) },
-        )
-      })
-    })
-  let assert Ok(original_exception) = process.receive(original, 100)
-  term_equals(original_exception, ffi.to_dynamic(caught_exit)) |> should.be_true
-  case caught_exit {
-    CaughtException(class, reason, stacktrace) -> {
-      class |> should.equal("exit")
-      term_equals(reason, ffi.to_dynamic("work_failure_exit"))
-      |> should.equal(True)
-      is_stacktrace_list(stacktrace) |> should.equal(True)
-      has_origin_frame(stacktrace, "scope_test_ffi", "raise_test_exit")
-      |> should.equal(True)
-    }
-    Returned(_) -> panic as "expected caught exit exception"
-  }
-  process.receive(subject_exit, 100) |> should.equal(Ok("called_before_exit"))
+  // The scope's handler ran during the work and is gone after it.
+  process.receive(called, 0) |> should.equal(Ok(class))
   sinal.emit(ev, Nil, Nil)
-  process.receive(subject_exit, 50) |> should.be_error()
-
-  // 3. erlang:throw/1 fidelity
-  let subject_throw = process.new_subject()
-  let handler_throw = fn(_, _, _) {
-    process.send(subject_throw, "called_before_throw")
-    Ok(Nil)
-  }
-  let original = process.new_subject()
-  let caught_throw =
-    catch_exception(fn() {
-      with_handler(ev, handler_throw, fn(_) { Nil }, fn() {
-        sinal.emit(ev, Nil, Nil)
-        observe_exception(
-          fn() { raise_test_throw("work_failure_throw") },
-          fn(exception) { process.send(original, exception) },
-        )
-      })
-    })
-  let assert Ok(original_exception) = process.receive(original, 100)
-  term_equals(original_exception, ffi.to_dynamic(caught_throw))
-  |> should.be_true
-  case caught_throw {
-    CaughtException(class, reason, stacktrace) -> {
-      class |> should.equal("throw")
-      term_equals(reason, ffi.to_dynamic("work_failure_throw"))
-      |> should.equal(True)
-      is_stacktrace_list(stacktrace) |> should.equal(True)
-      has_origin_frame(stacktrace, "scope_test_ffi", "raise_test_throw")
-      |> should.equal(True)
-    }
-    Returned(_) -> panic as "expected caught throw exception"
-  }
-  process.receive(subject_throw, 100) |> should.equal(Ok("called_before_throw"))
-  sinal.emit(ev, Nil, Nil)
-  process.receive(subject_throw, 50) |> should.be_error()
+  #(class, process.receive(called, 0)) |> should.equal(#(class, Error(Nil)))
 }
 
 pub fn scoped_lifetime_cleanup_reporter_failure_does_not_mask_work_exception_test() {
-  let empty = fields.empty()
-  let ev_name = ["scope", "reporter_fail"]
-  let ev = sinal.event(ev_name, empty, empty)
-  let cleanup_failure_subject = process.new_subject()
-
-  let handler = fn(_, _, _) {
-    // Cause handler failure so telemetry removes it before scope exit
-    Error("fail_and_remove")
-  }
-
+  let ev =
+    sinal.event(["scope", "reporter_fail"], fields.empty(), fields.empty())
+  use class <- list.each(exception_classes)
+  let reason = "original_work_" <> class
+  let cleanup_failures = process.new_subject()
+  let original = process.new_subject()
+  // The handler fails, so it is removed before the scope exits.
+  let handler = fn(_, _, _) { Error("fail_and_remove") }
   let on_cleanup_failure = fn(failure) {
-    process.send(cleanup_failure_subject, failure)
-    // Panicking inside reporter must not mask original work exception
+    process.send(cleanup_failures, failure)
+    // Panicking inside the reporter must not mask the work's exception.
     panic as "reporter_panicked"
   }
-
-  // 1. Error class work exception with reporter panic
-  let original = process.new_subject()
-  let caught_err =
+  let caught =
     catch_exception(fn() {
       with_handler(ev, handler, on_cleanup_failure, fn() {
         sinal.emit(ev, Nil, Nil)
-        observe_exception(
-          fn() { raise_test_error("original_work_error") },
-          fn(exception) { process.send(original, exception) },
-        )
+        observe_exception(fn() { raise_as(class, reason) }, process.send(
+          original,
+          _,
+        ))
       })
     })
-  let assert Ok(failure) = process.receive(cleanup_failure_subject, 100)
-  failure
-  |> should.equal(sinal.SubscriptionCleanupFailure(0, sinal.AlreadyDetached))
-  let assert Ok(original_exception) = process.receive(original, 100)
-  term_equals(original_exception, ffi.to_dynamic(caught_err)) |> should.be_true
-  case caught_err {
-    CaughtException(class, reason, stacktrace) -> {
-      class |> should.equal("error")
-      term_equals(reason, ffi.to_dynamic("original_work_error"))
-      |> should.equal(True)
-      is_stacktrace_list(stacktrace) |> should.equal(True)
-      has_origin_frame(stacktrace, "scope_test_ffi", "raise_test_error")
-      |> should.equal(True)
-    }
-    Returned(_) -> panic as "expected caught error exception"
-  }
-
-  // 2. Exit class work exception with reporter panic
-  let original = process.new_subject()
-  let caught_exit =
-    catch_exception(fn() {
-      with_handler(ev, handler, on_cleanup_failure, fn() {
-        sinal.emit(ev, Nil, Nil)
-        observe_exception(
-          fn() { raise_test_exit("original_work_exit") },
-          fn(exception) { process.send(original, exception) },
-        )
-      })
-    })
-  let assert Ok(failure) = process.receive(cleanup_failure_subject, 100)
-  failure
-  |> should.equal(sinal.SubscriptionCleanupFailure(0, sinal.AlreadyDetached))
-  let assert Ok(original_exception) = process.receive(original, 100)
-  term_equals(original_exception, ffi.to_dynamic(caught_exit)) |> should.be_true
-  case caught_exit {
-    CaughtException(class, reason, stacktrace) -> {
-      class |> should.equal("exit")
-      term_equals(reason, ffi.to_dynamic("original_work_exit"))
-      |> should.equal(True)
-      is_stacktrace_list(stacktrace) |> should.equal(True)
-      has_origin_frame(stacktrace, "scope_test_ffi", "raise_test_exit")
-      |> should.equal(True)
-    }
-    Returned(_) -> panic as "expected caught exit exception"
-  }
-
-  // 3. Throw class work exception with reporter panic
-  let original = process.new_subject()
-  let caught_throw =
-    catch_exception(fn() {
-      with_handler(ev, handler, on_cleanup_failure, fn() {
-        sinal.emit(ev, Nil, Nil)
-        observe_exception(
-          fn() { raise_test_throw("original_work_throw") },
-          fn(exception) { process.send(original, exception) },
-        )
-      })
-    })
-  let assert Ok(failure) = process.receive(cleanup_failure_subject, 100)
-  failure
-  |> should.equal(sinal.SubscriptionCleanupFailure(0, sinal.AlreadyDetached))
-  let assert Ok(original_exception) = process.receive(original, 100)
-  term_equals(original_exception, ffi.to_dynamic(caught_throw))
-  |> should.be_true
-  case caught_throw {
-    CaughtException(class, reason, stacktrace) -> {
-      class |> should.equal("throw")
-      term_equals(reason, ffi.to_dynamic("original_work_throw"))
-      |> should.equal(True)
-      is_stacktrace_list(stacktrace) |> should.equal(True)
-      has_origin_frame(stacktrace, "scope_test_ffi", "raise_test_throw")
-      |> should.equal(True)
-    }
-    Returned(_) -> panic as "expected caught throw exception"
-  }
+  assert_original_exception(caught, class, reason)
+  #(class, process.receive(original, 0))
+  |> should.equal(#(class, Ok(ffi.to_dynamic(caught))))
+  #(class, process.receive(cleanup_failures, 0))
+  |> should.equal(#(
+    class,
+    Ok(sinal.SubscriptionCleanupFailure(0, sinal.AlreadyDetached)),
+  ))
 }
 
 pub fn scoped_lifetime_nested_identity_test() {
@@ -1139,80 +1015,31 @@ pub fn scoped_lifetime_nested_identity_test() {
 }
 
 pub fn remove_all_handler_on_failure_across_events_test() {
-  let empty = fields.empty()
-  let ev1_name = ["multi_fail", "ev1"]
-  let ev2_name = ["multi_fail", "ev2"]
-  let ev1 = sinal.event(ev1_name, empty, empty)
-  let ev2 = sinal.event(ev2_name, empty, empty)
-
-  // 1. Failure via erlang:error/1 removes handler from every registered event
-  let hid_err = "multi-fail-err"
-  let ev2_called_err = process.new_subject()
-  let handler_err = fn(selected_ev, _, _) {
-    case sinal.name(selected_ev) {
-      ["multi_fail", "ev1"] -> raise_test_error("fail_on_ev1_error")
+  let first = sinal.event(["multi_fail", "ev1"], fields.empty(), fields.empty())
+  let second =
+    sinal.event(["multi_fail", "ev2"], fields.empty(), fields.empty())
+  use class <- list.each(exception_classes)
+  let second_called = process.new_subject()
+  let handler = fn(event, _, _) {
+    case sinal.name(event) {
+      ["multi_fail", "ev1"] -> raise_as(class, "fail_on_ev1")
       _ -> {
-        process.send(ev2_called_err, "called")
+        process.send(second_called, class)
         Ok(Nil)
       }
     }
   }
-  let assert Ok(att_err) =
+  let assert Ok(attachment) =
     sinal.attach(
-      sinal.handler([ev1, ev2], handler_err, fn(_, _) { Nil })
-      |> sinal.with_id(hid_err),
+      sinal.handler([first, second], handler, fn(_, _) { Nil })
+      |> sinal.with_id("multi-fail-" <> class),
     )
 
-  sinal.emit(ev1, Nil, Nil)
-  sinal.emit(ev2, Nil, Nil)
-  process.receive(ev2_called_err, 50) |> should.be_error()
-  sinal.detach(att_err) |> should.equal(Error(Nil))
-
-  // 2. Failure via erlang:exit/1 removes handler from every registered event
-  let hid_exit = "multi-fail-exit"
-  let ev2_called_exit = process.new_subject()
-  let handler_exit = fn(selected_ev, _, _) {
-    case sinal.name(selected_ev) {
-      ["multi_fail", "ev1"] -> raise_test_exit("fail_on_ev1_exit")
-      _ -> {
-        process.send(ev2_called_exit, "called")
-        Ok(Nil)
-      }
-    }
-  }
-  let assert Ok(att_exit) =
-    sinal.attach(
-      sinal.handler([ev1, ev2], handler_exit, fn(_, _) { Nil })
-      |> sinal.with_id(hid_exit),
-    )
-
-  sinal.emit(ev1, Nil, Nil)
-  sinal.emit(ev2, Nil, Nil)
-  process.receive(ev2_called_exit, 50) |> should.be_error()
-  sinal.detach(att_exit) |> should.equal(Error(Nil))
-
-  // 3. Failure via erlang:throw/1 removes handler from every registered event
-  let hid_throw = "multi-fail-throw"
-  let ev2_called_throw = process.new_subject()
-  let handler_throw = fn(selected_ev, _, _) {
-    case sinal.name(selected_ev) {
-      ["multi_fail", "ev1"] -> raise_test_throw("fail_on_ev1_throw")
-      _ -> {
-        process.send(ev2_called_throw, "called")
-        Ok(Nil)
-      }
-    }
-  }
-  let assert Ok(att_throw) =
-    sinal.attach(
-      sinal.handler([ev1, ev2], handler_throw, fn(_, _) { Nil })
-      |> sinal.with_id(hid_throw),
-    )
-
-  sinal.emit(ev1, Nil, Nil)
-  sinal.emit(ev2, Nil, Nil)
-  process.receive(ev2_called_throw, 50) |> should.be_error()
-  sinal.detach(att_throw) |> should.equal(Error(Nil))
+  sinal.emit(first, Nil, Nil)
+  sinal.emit(second, Nil, Nil)
+  #(class, process.receive(second_called, 0))
+  |> should.equal(#(class, Error(Nil)))
+  #(class, sinal.detach(attachment)) |> should.equal(#(class, Error(Nil)))
 }
 
 pub type SpanTestStartMetadata {
@@ -1463,177 +1290,46 @@ pub fn run_span_exception_reraise_and_event_test() {
       |> sinal.with_id(hid3),
     )
 
-  // 1. Error class
-  let caught_err =
-    catch_exception(fn() {
-      span.run(sp, SpanTestStartMetadata("POST", "/fail-error"), fn() {
-        raise_test_error("fatal_span_error")
+  list.each(exception_classes, fn(class) {
+    let reason = "fatal_span_" <> class
+    let caught =
+      catch_exception(fn() {
+        span.run(sp, SpanTestStartMetadata("POST", "/fail"), fn() {
+          raise_as(class, reason)
+        })
       })
-    })
-  let caught_err_stack = case caught_err {
-    CaughtException(class, reason, stacktrace) -> {
-      class |> should.equal("error")
-      term_equals(reason, ffi.to_dynamic("fatal_span_error"))
-      |> should.equal(True)
-      is_stacktrace_list(stacktrace) |> should.equal(True)
-      has_origin_frame(stacktrace, "scope_test_ffi", "raise_test_error")
-      |> should.equal(True)
-      stacktrace
-    }
-    Returned(_) -> panic as "expected error exception"
-  }
-  let assert Ok(start_meta_err) = process.receive(start_subject, 100)
-  let assert Ok(#(meas_err, exc_meta_err)) = process.receive(exc_subject, 100)
-  exc_meta_err.kind |> should.equal(span.ExceptionError)
-  exc_meta_err.context |> should.equal(start_meta_err.context)
-  is_non_negative_integer(
-    dynamic.int(span.duration_in(meas_err.duration, span.Native)),
-  )
-  |> should.equal(True)
-  is_native_integer(
-    dynamic.int(span.monotonic_time_in(meas_err.monotonic_time, span.Native)),
-  )
-  |> should.equal(True)
-  is_native_reference(span_context_term(exc_meta_err.context))
-  |> should.equal(True)
-  term_equals(
-    span_context_term(start_meta_err.context),
-    span_context_term(exc_meta_err.context),
-  )
-  |> should.equal(True)
-  term_equals(
-    span.stacktrace_to_dynamic(exc_meta_err.stacktrace),
-    caught_err_stack,
-  )
-  |> should.equal(True)
-  has_origin_frame(
-    span.stacktrace_to_dynamic(exc_meta_err.stacktrace),
-    "scope_test_ffi",
-    "raise_test_error",
-  )
-  |> should.equal(True)
-  term_equals(
-    span.reason_to_dynamic(exc_meta_err.reason),
-    ffi.to_dynamic("fatal_span_error"),
-  )
-  |> should.equal(True)
-  process.receive(stop_subject, 50) |> should.be_error()
+    let stacktrace = assert_original_exception(caught, class, reason)
 
-  // 2. Exit class
-  let caught_exit =
-    catch_exception(fn() {
-      span.run(sp, SpanTestStartMetadata("POST", "/fail-exit"), fn() {
-        raise_test_exit("fatal_span_exit")
-      })
-    })
-  let caught_exit_stack = case caught_exit {
-    CaughtException(class, reason, stacktrace) -> {
-      class |> should.equal("exit")
-      term_equals(reason, ffi.to_dynamic("fatal_span_exit"))
-      |> should.equal(True)
-      is_stacktrace_list(stacktrace) |> should.equal(True)
-      has_origin_frame(stacktrace, "scope_test_ffi", "raise_test_exit")
-      |> should.equal(True)
-      stacktrace
+    let assert Ok(start_meta) = process.receive(start_subject, 0)
+    let assert Ok(#(meas, exc_meta)) = process.receive(exc_subject, 0)
+    let kind = case class {
+      "error" -> span.ExceptionError
+      "exit" -> span.ExceptionExit
+      _ -> span.ExceptionThrow
     }
-    Returned(_) -> panic as "expected exit exception"
-  }
-  let assert Ok(start_meta_exit) = process.receive(start_subject, 100)
-  let assert Ok(#(meas_exit, exc_meta_exit)) = process.receive(exc_subject, 100)
-  exc_meta_exit.kind |> should.equal(span.ExceptionExit)
-  exc_meta_exit.context |> should.equal(start_meta_exit.context)
-  is_non_negative_integer(
-    dynamic.int(span.duration_in(meas_exit.duration, span.Native)),
-  )
-  |> should.equal(True)
-  is_native_integer(
-    dynamic.int(span.monotonic_time_in(meas_exit.monotonic_time, span.Native)),
-  )
-  |> should.equal(True)
-  is_native_reference(span_context_term(exc_meta_exit.context))
-  |> should.equal(True)
-  term_equals(
-    span_context_term(start_meta_exit.context),
-    span_context_term(exc_meta_exit.context),
-  )
-  |> should.equal(True)
-  term_equals(
-    span.stacktrace_to_dynamic(exc_meta_exit.stacktrace),
-    caught_exit_stack,
-  )
-  |> should.equal(True)
-  has_origin_frame(
-    span.stacktrace_to_dynamic(exc_meta_exit.stacktrace),
-    "scope_test_ffi",
-    "raise_test_exit",
-  )
-  |> should.equal(True)
-  term_equals(
-    span.reason_to_dynamic(exc_meta_exit.reason),
-    ffi.to_dynamic("fatal_span_exit"),
-  )
-  |> should.equal(True)
-  process.receive(stop_subject, 50) |> should.be_error()
+    exc_meta.kind |> should.equal(kind)
+    #(class, exc_meta.context) |> should.equal(#(class, start_meta.context))
+    is_native_reference(span_context_term(exc_meta.context))
+    |> should.equal(True)
+    is_non_negative_integer(
+      dynamic.int(span.duration_in(meas.duration, span.Native)),
+    )
+    |> should.equal(True)
+    is_native_integer(
+      dynamic.int(span.monotonic_time_in(meas.monotonic_time, span.Native)),
+    )
+    |> should.equal(True)
+    // The event carries the reason and the stacktrace that are re-raised.
+    #(class, span.stacktrace_to_dynamic(exc_meta.stacktrace))
+    |> should.equal(#(class, stacktrace))
+    #(class, span.reason_to_dynamic(exc_meta.reason))
+    |> should.equal(#(class, ffi.to_dynamic(reason)))
 
-  // 3. Throw class
-  let caught_throw =
-    catch_exception(fn() {
-      span.run(sp, SpanTestStartMetadata("POST", "/fail-throw"), fn() {
-        raise_test_throw("fatal_span_throw")
-      })
-    })
-  let caught_throw_stack = case caught_throw {
-    CaughtException(class, reason, stacktrace) -> {
-      class |> should.equal("throw")
-      term_equals(reason, ffi.to_dynamic("fatal_span_throw"))
-      |> should.equal(True)
-      is_stacktrace_list(stacktrace) |> should.equal(True)
-      has_origin_frame(stacktrace, "scope_test_ffi", "raise_test_throw")
-      |> should.equal(True)
-      stacktrace
-    }
-    Returned(_) -> panic as "expected throw exception"
-  }
-  let assert Ok(start_meta_throw) = process.receive(start_subject, 100)
-  let assert Ok(#(meas_throw, exc_meta_throw)) =
-    process.receive(exc_subject, 100)
-  exc_meta_throw.kind |> should.equal(span.ExceptionThrow)
-  exc_meta_throw.context |> should.equal(start_meta_throw.context)
-  is_non_negative_integer(
-    dynamic.int(span.duration_in(meas_throw.duration, span.Native)),
-  )
-  |> should.equal(True)
-  is_native_integer(
-    dynamic.int(span.monotonic_time_in(meas_throw.monotonic_time, span.Native)),
-  )
-  |> should.equal(True)
-  is_native_reference(span_context_term(exc_meta_throw.context))
-  |> should.equal(True)
-  term_equals(
-    span_context_term(start_meta_throw.context),
-    span_context_term(exc_meta_throw.context),
-  )
-  |> should.equal(True)
-  term_equals(
-    span.stacktrace_to_dynamic(exc_meta_throw.stacktrace),
-    caught_throw_stack,
-  )
-  |> should.equal(True)
-  has_origin_frame(
-    span.stacktrace_to_dynamic(exc_meta_throw.stacktrace),
-    "scope_test_ffi",
-    "raise_test_throw",
-  )
-  |> should.equal(True)
-  term_equals(
-    span.reason_to_dynamic(exc_meta_throw.reason),
-    ffi.to_dynamic("fatal_span_throw"),
-  )
-  |> should.equal(True)
-  process.receive(stop_subject, 50) |> should.be_error()
-
-  // Prove no second exception event remains after final throw case
-  process.receive(exc_subject, 50) |> should.be_error()
+    // One exception event and no stop event.
+    #(class, process.receive(stop_subject, 0))
+    |> should.equal(#(class, Error(Nil)))
+    process.receive(exc_subject, 0) |> should.be_error()
+  })
 
   sinal.detach(att1) |> should.equal(Ok(Nil))
   sinal.detach(att2) |> should.equal(Ok(Nil))
