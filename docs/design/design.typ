@@ -67,7 +67,7 @@
         [subscription/plan], [Bind typed callbacks and validate selected names], [Retain closures only; no installed registry state.],
         [attach], [Select identity; ensure the sinal and telemetry applications; reserve the identity; ensure each event's bridge], [Insert the rows in the caller, then ask the janitor to monitor it as owner; the owner's exit removes them. Only a new event name's bridge attach calls native telemetry, and when it raises no row exists and the identity is free (#adr(20)).],
         [emit], [Check enums, encode both native maps, select route], [Inline native dispatch or one admission/send attempt; no delivery receipt.],
-        [collector.supervised], [Validate capacity; create the bounded store], [Attach each source not already attached; entries are written later by handlers.],
+        [collector.supervised], [Validate capacity; create the bounded store], [Attach every source, or none; entries are written later by handlers.],
         [with_subscriptions], [Acquire complete known plan], [Work runs, then cleanup; separate work and cleanup outcomes.],
         [span.run], [Encode start metadata], [Clocks, work, completion encoding and return/re-raise in the producer; each observation dispatched as emit dispatches it.],
         [forwarder.new/supervised], [Obtain stable name counters; validate startup settings], [Publish incarnation target only after initialization; handlers execute later.],
@@ -105,7 +105,6 @@
       )
       #points(
         [No exporter implementation, traceparent protocol, metric schema or durable queue is specified inside Sinal. Those retained integration capabilities require their own adapter contracts; the current package does not silently satisfy them through forwarding.],
-        [Blueprint, workflow persistence, model providers, MCP, prompt management and retrieval are not runtime participants in this context. They may emit caller-owned facts using Sinal, but their schemas, permissions and state remain owned by those packages.],
       )
     ]
     #subsection(title: "Deployment, security and retention")[

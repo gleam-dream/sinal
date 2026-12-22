@@ -6,7 +6,7 @@
 #let body = [
   #section(title: "Foundation", lead: "Native parity, public consumers and synchronized probes verify each contract at its real boundary.", body: [
     #goal(title: "Keep native behavior and typed boundaries executable")[Every contract in the observation and forwarding contexts is checked by a test, a native harness or a consumer. A claim without an executable check is marked as convention.]
-    #goal(title: "Keep documentation examples executable")[Usage is documented as compiled, runnable examples (each a #term("term-usage-example")) in a separate package that depends on this one, while README consistency and module introductions are reviewed manually.]
+    #goal(title: "Keep documentation examples executable")[Usage is documented as compiled, runnable examples (each a #term("term-usage-example")) in a separate package that depends on this one. README excerpts are synchronized from them.]
     #no-goal(title: "Measurements are not performance guarantees")[Benchmark and stress output is observational evidence from one workload and one machine. It establishes no latency bound, throughput promise or capacity limit.]
     #invariant(title: "Race evidence uses barriers, not elapsed time", enforcement: "mechanism")[A synchronization barrier establishes that a competing process reached a causal step. A sleep can bound a wait but never proves ordering.]
     #principle(title: "Evidence states its own limits")[Each check names what it proves and what it leaves open. A passing syntax gate does not prove semantic fidelity, and a passing oracle mapping does not prove every upstream case.]
@@ -21,7 +21,7 @@
       [`sh dev/test fast` builds Gleam, compiles authored Erlang directly, runs the package tests and builds and runs the usage examples.],
       [`sh dev/test full` adds the stress harness and every synchronized forwarder race. `gleam run -m benchmark` runs optional measurements directly.],
       [Native compilation uses `erlc -Werror` for authored production and test Erlang and for the race-probe asset. Gleam's `--warnings-as-errors` does not promote native Erlang warnings, so this check is separate.],
-      [`nix flake check` checks formatting without repairing the working tree. CI also directly invokes the imported `nix run .#design-gate-check -- docs/design .`. Shared pinned Snips synchronizes README excerpts from compiled and tested usage examples. Bespoke README equality and repository-local documentation-policy checkers remain removed. #adr(15)],
+      [`nix flake check` checks formatting without repairing the working tree. CI also directly invokes the imported `nix run .#design-gate-check -- docs/design .`. Shared pinned Snips synchronizes README excerpts from compiled and tested usage examples. #adr(15)],
       [The runner streams command output and stops on a failed command. It does not parse test summaries or require custom receipts.],
       [The CI workflow runs `full` on pushes to `main`, pull requests and manual dispatch. Its final status job accepts only a successful validation job, so failure, cancellation and skipping cannot pass.],
       [A separate workflow runs `gleam run -m benchmark` weekly and on manual dispatch and records its output in CI logs. Its result is observational, carries no latency threshold and is independent of the required CI status.],
@@ -79,7 +79,7 @@
     #subsection(title: "Consumers, examples and documentation")[
       #points(
         [A separate consumer package must use public imports to verify the ordinary path, advanced configuration, caller-owned records and typed failure handling. Package-internal tests establish native behavior, and consumer compilation establishes what an external caller can use.],
-        [The usage examples are a package of their own under `examples/usage`, one module per topic, each with a `run` function that asserts what the example does. The validation profiles build them without warnings and run them after the package tests. README consistency is reviewed manually. #adr(14) records why usage lives in examples and why the oracle and benchmark references stay as linked documents.],
+        [The usage examples are a package of their own under `examples/usage`, one module per topic, each with a `run` function that asserts what the example does. The validation profiles build them without warnings and run them after the package tests. #adr(14) records why usage lives in examples and why the oracle and benchmark references stay as linked documents.],
         [A custom codec needs exact-key encoding, round-trip and malformed-foreign-value checks. An enumeration needs a test that lists every constructor and round-trips each one, because an exhaustive naming function does not prove that the value list is complete.],
         [No automated check generates the documentation or inspects the built package. Before a release, a maintainer generates the documentation and inspects the built package by hand to establish that it contains what a consumer needs to build and use it, and nothing else. The release workflow publishes only a version tag that matches the package version on a commit of `main`, and never republishes a version Hex already has.],
       )
@@ -88,11 +88,8 @@
 
   #section(title: "Benchmark method", lead: "A benchmark run is a frozen, provenance-tagged observation.", body: [
     #points(
-      [The benchmark program reports runtime identity, warmup and timed iteration counts, total elapsed time, average time and throughput for zero-handler emission, typed synchronous handling, codec work and native spans. Route lookup reports averages with no routes and with one unrelated route.],
-      [Each workload is one timed loop whose average is total monotonic nanoseconds divided by iterations using integer division, including loop overhead. The result is a loop average, not a distribution of per-operation samples or a percentile.],
-      [A recorded run keeps its workload parameters, runtime versions, source SHA-256 hashes and raw output together. A comparison with another run requires the same parameters and a stated workload.],
-      [The result establishes no production latency, handler-time bound, equality with raw telemetry, forwarder throughput or capacity in bytes. #adr(11) records the accepted measurements and their limits.],
-      [How to run the program, the environment and the retained run are in #lnk("../../BENCHMARKS.md")[the benchmark reference], and the pinned native reference is in #lnk("../../ORACLE.md")[the oracle reference]. Neither states a guarantee.],
+      [A comparison with another run requires the same parameters and a stated workload. The result establishes no production latency, handler-time bound, equality with raw telemetry, forwarder throughput or capacity in bytes. #adr(11) records the accepted measurements and their limits.],
+      [The workloads, the loop-average method, how to run the program and the retained runs are in #lnk("../../BENCHMARKS.md")[the benchmark reference], and the pinned native reference is in #lnk("../../ORACLE.md")[the oracle reference]. Neither states a guarantee.],
     )
   ])
 ]

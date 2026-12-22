@@ -10,7 +10,6 @@
     #no-goal(title: "Forwarding offers no delivery guarantee")[A forwarder performs no acknowledgement, retry, drain, deadline or cancellation. Durable or confirmed export belongs to separate infrastructure.]
     #invariant(title: "Admission never exceeds one incarnation's capacity", enforcement: "mechanism")[A forwarder's capacity includes queued and executing events. Its published destination and admission counter belong to the same running lifetime.]
     #invariant(title: "A refused routed occurrence never runs inline", enforcement: "mechanism")[A full or unpublished destination refuses the occurrence and counts it. The refusal never falls back to synchronous delivery in the producer.]
-    #principle(title: "Make operational limits visible to callers")[Process placement, resource retention, absence, refusal and cleanup remain observable contracts. A convenient constructor does not imply delivery, quiescence or durability.]
   ])
 
   #section(title: "Forwarder and route model", lead: "A forwarder value survives restarts, while admission authority belongs to one running incarnation.", body: [
@@ -142,7 +141,7 @@
         #then[one selected destination receives the admission attempt]
       ]
       #points(
-        [#adr(3) records the ordinary route-aware path and refusal policy. The SSO Portal consumer supervises a forwarder and routes HTTP Gun's prefix once; Grind independently owns runtime-local forwarders and can retain its direct refusal boundary.],
+        [#adr(3) records the ordinary route-aware path and refusal policy.],
       )
     ]
     #notes(title: "Implementation and operational evidence")[#lnk("../../../src/sinal/forwarder.gleam")[Forwarder], #lnk("../../../src/sinal_forwarder_ffi.erl")[incarnation publication and atomics], #lnk("../../../src/sinal/internal/route.gleam")[route port], #lnk("../../../test/forwarder_test.gleam")[capacity/restart tests], #lnk("../../../test/forwarder_route_test.gleam")[route tests] and #lnk("../../../dev/check_forwarder.py")[barrier race probes] own these guarantees.]
