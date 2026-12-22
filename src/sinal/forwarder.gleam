@@ -103,8 +103,7 @@ import gleam/otp/actor
 import gleam/otp/supervision
 import gleam/result
 import sinal.{type Event}
-import sinal/fields.{type Fields}
-import sinal/internal/emit
+import sinal/fields
 import sinal/internal/ffi
 import sinal/internal/name as grammar
 import sinal/internal/route
@@ -189,9 +188,6 @@ fn decrement_floor(counters: Counters, index: Int) -> Int
 
 @external(erlang, "erlang", "atom_to_binary")
 fn name_to_string(name: process.Name(a)) -> String
-
-@external(erlang, "sinal_ffi", "event_parts")
-fn event_parts(event: Event(m, d)) -> #(List(Atom), Fields(m), Fields(d))
 
 const in_flight_index = 1
 
@@ -301,15 +297,14 @@ fn handle_message(
 /// Emits the report directly, never through a route, so no route (not even
 /// `[]`) can send it back through a forwarder.
 fn emit_dropped(forwarder: Forwarder, dropped: Dropped) -> Nil {
-  let #(name, measurements, metadata) = event_parts(dropped_event())
-  ffi.telemetry_execute(
-    name,
-    fields.encode(measurements, dropped),
-    fields.encode(
-      metadata,
+  let #(name, measurements, metadata) =
+    sinal.encode_event(
+      dropped_event(),
+      dropped,
       DroppedMetadata(forwarder: name_to_string(forwarder.name)),
-    ),
-  )
+      caller: "sinal/forwarder",
+    )
+  ffi.telemetry_execute(name, measurements, metadata)
 }
 
 /// The `[sinal, forwarder, dropped]` event a forwarder emits from its own
@@ -349,23 +344,14 @@ pub fn emit(
   measurements: m,
   metadata: d,
 ) -> Result(Nil, Refusal) {
-  let #(name, measurement_fields, metadata_fields) = event_parts(event)
-  forward(
-    forwarder,
-    name,
-    emit.encode(
-      measurement_fields,
+  let #(name, raw_measurements, raw_metadata) =
+    sinal.encode_event(
+      event,
       measurements,
-      caller: "sinal/forwarder.emit",
-      event: fn() { name },
-    ),
-    emit.encode(
-      metadata_fields,
       metadata,
       caller: "sinal/forwarder.emit",
-      event: fn() { name },
-    ),
-  )
+    )
+  forward(forwarder, name, raw_measurements, raw_metadata)
 }
 
 /// Sends every `sinal.emit` event whose name starts with `prefix` through

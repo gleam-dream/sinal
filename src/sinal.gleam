@@ -176,18 +176,27 @@ pub fn metadata_fields(event: Event(m, d)) -> Fields(d) {
 /// throws; untrappable termination can still stop the executing process.
 /// Custom getters and encoders can raise before dispatch.
 pub fn emit(event: Event(m, d), measurements: m, metadata: d) -> Nil {
-  let raw_measurements =
-    emit.encode(
-      event.measurements,
-      measurements,
-      caller: "sinal.emit",
-      event: fn() { event.name },
-    )
-  let raw_metadata =
-    emit.encode(event.metadata, metadata, caller: "sinal.emit", event: fn() {
-      event.name
-    })
-  emit.dispatch(event.name, raw_measurements, raw_metadata)
+  let #(name, raw_measurements, raw_metadata) =
+    encode_event(event, measurements, metadata, caller: "sinal.emit")
+  emit.dispatch(name, raw_measurements, raw_metadata)
+}
+
+/// The native name and maps of one occurrence, for `emit` and the
+/// forwarder. An unlisted enum value is reported as a diagnostic that
+/// names `caller`.
+@internal
+pub fn encode_event(
+  event: Event(m, d),
+  measurements: m,
+  metadata: d,
+  caller caller: String,
+) -> #(List(Atom), Dynamic, Dynamic) {
+  let name = fn() { event.name }
+  #(
+    event.name,
+    emit.encode(event.measurements, measurements, caller:, event: name),
+    emit.encode(event.metadata, metadata, caller:, event: name),
+  )
 }
 
 /// Every diagnostic condition that occurred on this node, with its exact
