@@ -115,7 +115,6 @@ span(EventPrefix, StartMetadata, SpanFun, Dispatch) ->
             erlang:raise(Class, Reason, Stacktrace)
     end.
 
-merge_context(#{telemetry_span_context := _} = Metadata, _Context) -> Metadata;
 merge_context(Metadata, Context) -> Metadata#{telemetry_span_context => Context}.
 
 convert_native_time(Value, Unit) -> erlang:convert_time_unit(Value, native, Unit).

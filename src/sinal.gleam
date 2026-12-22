@@ -246,7 +246,8 @@ pub opaque type Subscription {
 /// count in `diagnostics`); the handler stays attached. A handler
 /// crash removes it and emits `[sinal, handler, failure]`.
 pub fn observe(event: Event(m, d), run: fn(m, d) -> Nil) -> Attachment {
-  install_fresh(subscription(event, run), "sinal.observe")
+  let assert Ok(attachment) = attach(subscription(event, run))
+  attachment
 }
 
 /// `observe` with a label that names the handler in `handlers`, as
@@ -264,17 +265,9 @@ pub fn observe_labelled(
   label: String,
   run: fn(m, d) -> Nil,
 ) -> Attachment {
-  install_fresh(
-    subscription(event, run) |> with_label(label),
-    "sinal.observe_labelled",
-  )
-}
-
-fn install_fresh(subscription: Subscription, caller: String) -> Attachment {
-  case attach(subscription) {
-    Ok(attachment) -> attachment
-    Error(error) -> panic as { caller <> ": " <> describe_attach_error(error) }
-  }
+  let assert Ok(attachment) =
+    attach(subscription(event, run) |> with_label(label))
+  attachment
 }
 
 /// Describes an infallible handler of one event. When a native map does
