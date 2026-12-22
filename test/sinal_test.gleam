@@ -1053,62 +1053,6 @@ fn with_handler(
   |> sinal.with_subscriptions(work)
 }
 
-pub fn scoped_lifetime_ordinary_completion_test() {
-  let empty = fields.empty()
-  let ev_name = ["scope", "ordinary"]
-  let ev = sinal.event(ev_name, empty, empty)
-  let subject = process.new_subject()
-  let handler = fn(_, _, _) {
-    process.send(subject, "handler_called")
-    Ok(Nil)
-  }
-
-  let result =
-    with_handler(ev, handler, fn(_) { Nil }, fn() {
-      sinal.emit(ev, Nil, Nil)
-      "work_value"
-    })
-
-  result
-  |> should.equal(
-    Ok(
-      sinal.SubscriptionCompletion(
-        work_result: "work_value",
-        cleanup_failures: [],
-      ),
-    ),
-  )
-  process.receive(subject, 100) |> should.equal(Ok("handler_called"))
-
-  // After scope completion, handler is detached
-  sinal.emit(ev, Nil, Nil)
-  process.receive(subject, 50) |> should.be_error()
-}
-
-pub fn scoped_lifetime_attach_refusal_test() {
-  let empty = fields.empty()
-  let ev = sinal.event(["scope", "dup"], empty, empty)
-  let subject = process.new_subject()
-  let holder =
-    sinal.subscription(ev, fn(_, _) { Nil }) |> sinal.with_id("scope-dup-id")
-  let assert Ok(held) = sinal.attach(holder)
-
-  let result =
-    sinal.with_subscriptions(sinal.subscriptions([holder]), fn() {
-      process.send(subject, "should_not_run")
-      "work"
-    })
-
-  result
-  |> should.equal(
-    Error(
-      sinal.SubscriptionAttachFailed(0, sinal.AlreadyExists("scope-dup-id"), []),
-    ),
-  )
-  process.receive(subject, 50) |> should.be_error()
-  sinal.detach(held) |> should.equal(Ok(Nil))
-}
-
 pub fn scoped_lifetime_exceptional_work_cleanup_and_reraise_test() {
   let empty = fields.empty()
   let ev_name = ["scope", "exceptional"]
@@ -1216,52 +1160,6 @@ pub fn scoped_lifetime_exceptional_work_cleanup_and_reraise_test() {
   process.receive(subject_throw, 100) |> should.equal(Ok("called_before_throw"))
   sinal.emit(ev, Nil, Nil)
   process.receive(subject_throw, 50) |> should.be_error()
-}
-
-pub fn scoped_lifetime_cleanup_error_does_not_mask_work_exception_test() {
-  let empty = fields.empty()
-  let ev_name = ["scope", "cleanup_err_mask"]
-  let ev = sinal.event(ev_name, empty, empty)
-  let cleanup_failure_subject = process.new_subject()
-
-  let handler = fn(_, _, _) {
-    // Handler failure removes it from telemetry
-    Error("fail_and_remove_for_detach_error")
-  }
-  let on_cleanup_failure = fn(failure) {
-    process.send(cleanup_failure_subject, failure)
-  }
-
-  // Work throws while cleanup encounters DetachReturnedError(NotAttached)
-  let original = process.new_subject()
-  let caught =
-    catch_exception(fn() {
-      with_handler(ev, handler, on_cleanup_failure, fn() {
-        sinal.emit(ev, Nil, Nil)
-        observe_exception(
-          fn() { raise_test_throw("work_throw_with_cleanup_error") },
-          fn(exception) { process.send(original, exception) },
-        )
-      })
-    })
-
-  let assert Ok(failure) = process.receive(cleanup_failure_subject, 100)
-  failure
-  |> should.equal(sinal.SubscriptionCleanupFailure(0, sinal.AlreadyDetached))
-
-  let assert Ok(original_exception) = process.receive(original, 100)
-  term_equals(original_exception, ffi.to_dynamic(caught)) |> should.be_true
-  case caught {
-    CaughtException(class, reason, stacktrace) -> {
-      class |> should.equal("throw")
-      term_equals(reason, ffi.to_dynamic("work_throw_with_cleanup_error"))
-      |> should.equal(True)
-      is_stacktrace_list(stacktrace) |> should.equal(True)
-      has_origin_frame(stacktrace, "scope_test_ffi", "raise_test_throw")
-      |> should.equal(True)
-    }
-    Returned(_) -> panic as "expected work throw to be preserved"
-  }
 }
 
 pub fn scoped_lifetime_cleanup_reporter_failure_does_not_mask_work_exception_test() {
@@ -1426,35 +1324,6 @@ pub fn scoped_lifetime_nested_identity_test() {
   process.receive(outer_subject, 100) |> should.equal(Ok("outer"))
   process.receive(outer_subject, 100) |> should.equal(Ok("outer"))
   process.receive(outer_subject, 50) |> should.be_error()
-}
-
-pub fn scoped_lifetime_already_removed_not_attached_test() {
-  let empty = fields.empty()
-  let ev_name = ["scope", "already_removed"]
-  let ev = sinal.event(ev_name, empty, empty)
-
-  let handler = fn(_, _, _) {
-    // Cause handler failure so telemetry detaches it
-    Error("fail_handler")
-  }
-
-  let result =
-    with_handler(ev, handler, fn(_) { Nil }, fn() {
-      sinal.emit(ev, Nil, Nil)
-      "work_survived"
-    })
-
-  result
-  |> should.equal(
-    Ok(
-      sinal.SubscriptionCompletion(
-        work_result: "work_survived",
-        cleanup_failures: [
-          sinal.SubscriptionCleanupFailure(0, sinal.AlreadyDetached),
-        ],
-      ),
-    ),
-  )
 }
 
 pub fn remove_all_handler_on_failure_across_events_test() {

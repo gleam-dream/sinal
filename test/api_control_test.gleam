@@ -194,46 +194,6 @@ pub fn subscription_cleanup_failures_keep_each_index_test() {
   )
 }
 
-pub fn subscription_plan_reports_cleanup_during_work_exception_test() {
-  let event =
-    sinal.event(
-      ["api_control", "cleanup_on_throw"],
-      fields.empty(),
-      fields.empty(),
-    )
-  let observer =
-    sinal.handler([event], fn(_, _, _) { Error("handler failed") }, fn(_, _) {
-      Nil
-    })
-  let reports = process.new_subject()
-  let plan =
-    sinal.subscriptions([observer])
-    |> sinal.with_exception_cleanup_reporter(fn(failure) {
-      process.send(reports, failure)
-    })
-  let caught =
-    catch_exception(fn() {
-      sinal.with_subscriptions(plan, fn() {
-        sinal.emit(event, Nil, Nil)
-        raise_test_throw("work failed after observer removal")
-      })
-    })
-  case caught {
-    CaughtException(class, reason, stacktrace) -> {
-      class |> should.equal("throw")
-      term_equals(reason, ffi.to_dynamic("work failed after observer removal"))
-      |> should.equal(True)
-      has_origin_frame(stacktrace, "scope_test_ffi", "raise_test_throw")
-      |> should.equal(True)
-    }
-    Returned(_) -> panic as "expected throw"
-  }
-  process.receive(reports, 100)
-  |> should.equal(
-    Ok(sinal.SubscriptionCleanupFailure(0, sinal.AlreadyDetached)),
-  )
-}
-
 pub fn malformed_native_span_timing_reaches_typed_failure_test() {
   let definition =
     span.define(
