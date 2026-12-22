@@ -139,6 +139,45 @@ pub fn route_replaces_and_unroute_restores_synchronous_delivery_test() {
   forwarder.unroute(prefix)
 }
 
+// Overflow never blocks the emitter: beyond capacity a routed event is
+// dropped, and the forwarder reports the drop from its own process.
+pub fn routed_overflow_is_dropped_and_reported_test() {
+  let prefix = ["route_test_overflow"]
+  let #(fwd, fwd_pid) = start("route-overflow", 1)
+  forwarder.route(prefix, fwd)
+
+  let block = empty_event(list.append(prefix, ["block"]))
+  let entered = process.new_subject()
+  let ran = process.new_subject()
+  let _block =
+    sinal.observe(block, fn(_, _) {
+      process.send(ran, Nil)
+      let gate = process.new_subject()
+      process.send(entered, gate)
+      let assert Ok(Nil) = process.receive(gate, 2000)
+      Nil
+    })
+
+  let dropped = observe_dropped("route-overflow")
+
+  sinal.emit(block, Nil, Nil)
+  let assert Ok(gate) = process.receive(entered, 200)
+  sinal.emit(block, Nil, Nil)
+  sinal.emit(block, Nil, Nil)
+
+  process.send(gate, Nil)
+  process.receive(dropped.1, 500)
+  |> should.equal(
+    Ok(#(forwarder.Dropped(rejected: 2, lost: 0, unavailable: 0), fwd_pid)),
+  )
+  // Only the admitted event ran.
+  process.receive(ran, 0) |> should.equal(Ok(Nil))
+  process.receive(ran, 50) |> should.be_error()
+
+  let assert Ok(Nil) = sinal.detach(dropped.0)
+  forwarder.unroute(prefix)
+}
+
 // A forwarder's drop report is never routed, so counting unavailable drops
 // cannot feed itself: with the empty prefix sending every event to a
 // forwarder that is down, its report still runs once in its own process when
