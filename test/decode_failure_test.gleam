@@ -98,20 +98,26 @@ pub fn handler_reports_decode_failures_and_stays_attached_test() {
           process.send(runs, #(count, outcome))
           Ok(Nil)
         },
-        fn(_, failure) { process.send(failures, failure) },
+        fn(event, failure) {
+          process.send(failures, #(sinal.name(event), failure))
+        },
       ),
     )
 
   let _ = capture_warnings(fn() { sinal.emit(ev, 1, Retried) })
-  let assert Ok(sinal.MalformedMetadata(fields.InvalidField("outcome", _))) =
-    process.receive(failures, 100)
+  let assert Ok(#(
+    ["decode_failure", "handler"],
+    sinal.MalformedMetadata(fields.InvalidField("outcome", _)),
+  )) = process.receive(failures, 100)
   native_emit(
     ["decode_failure", "handler"],
     native_map([#("count", dynamic.string("x"))]),
     native_map([#("outcome", dynamic.string("delivered"))]),
   )
-  let assert Ok(sinal.MalformedMeasurements(fields.InvalidField("count", _))) =
-    process.receive(failures, 100)
+  let assert Ok(#(
+    ["decode_failure", "handler"],
+    sinal.MalformedMeasurements(fields.InvalidField("count", _)),
+  )) = process.receive(failures, 100)
   sinal.emit(ev, 2, Delivered)
   process.receive(runs, 100) |> should.equal(Ok(#(2, Delivered)))
   process.receive(runs, 20) |> should.be_error()
