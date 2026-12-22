@@ -9,7 +9,6 @@ import sinal
 import sinal/collector.{type Collector}
 import usage/records.{type HttpMeasurements, type HttpMetadata}
 
-// snips-start: collect-recent
 /// Supervises a collector that keeps the 256 most recent request lines.
 pub fn collect_requests(
   name: process.Name(collector.Message(String)),
@@ -28,8 +27,6 @@ pub fn collect_requests(
     |> static_supervisor.start
   recent
 }
-
-// snips-end: collect-recent
 
 /// Collect two requests, read them back, and attach a group of handlers.
 pub fn run() -> Nil {
