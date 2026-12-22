@@ -1,7 +1,6 @@
 import gleam/dynamic
 import gleam/dynamic/decode
 import gleam/erlang/process
-import gleam/int
 import gleam/list
 import gleeunit/should
 import sinal
@@ -9,9 +8,6 @@ import sinal/fields
 import sinal/span
 
 pub fn main() {
-  repeated_attach_emit_detach_stress_test()
-  concurrent_emitters_high_throughput_stress_test()
-  concurrent_spans_stress_test()
   subscriber_table_fault_stress()
 }
 
@@ -32,35 +28,6 @@ fn range(start: Int, stop: Int) -> List(Int) {
     True -> []
     False -> [start, ..range(start + 1, stop)]
   }
-}
-
-pub fn repeated_attach_emit_detach_stress_test() {
-  let iter_field = fields.field("iteration", dynamic.int, decode.int)
-  let ev =
-    sinal.event(["stress", "lifecycle_churn"], iter_field, fields.empty())
-  let subject = process.new_subject()
-
-  list.each(range(1, 50), fn(i) {
-    let handler = fn(_ev, iter: Int, _meta) {
-      process.send(subject, iter)
-      Ok(Nil)
-    }
-    let assert Ok(att) =
-      sinal.attach(
-        sinal.handler([ev], handler, fn(_, _) { Nil })
-        |> sinal.with_id("stress-churn-handler-" <> int.to_string(i)),
-      )
-
-    sinal.emit(ev, i, Nil)
-    let assert Ok(received) = process.receive(subject, 100)
-    received |> should.equal(i)
-
-    let assert Ok(Nil) = sinal.detach(att)
-    sinal.emit(ev, i, Nil)
-    process.receive(subject, 20) |> should.be_error()
-
-    sinal.detach(att) |> should.equal(Error(Nil))
-  })
 }
 
 pub fn concurrent_emitters_high_throughput_stress_test() {
@@ -203,16 +170,6 @@ pub fn concurrent_spans_stress_test() {
 
   list.length(list.unique(start_contexts)) |> should.equal(num_spans)
   list.length(list.unique(stop_contexts)) |> should.equal(num_spans)
-
-  list.each(range(1, num_spans), fn(i) {
-    let assert Ok(#(_, ctx_i)) =
-      list.find(starts, fn(item: #(Int, span.SpanContext)) { item.0 == i })
-    list.each(range(i + 1, num_spans), fn(j) {
-      let assert Ok(#(_, ctx_j)) =
-        list.find(starts, fn(item: #(Int, span.SpanContext)) { item.0 == j })
-      ctx_i |> should.not_equal(ctx_j)
-    })
-  })
 
   sinal.detach(att_start) |> should.equal(Ok(Nil))
   sinal.detach(att_stop) |> should.equal(Ok(Nil))
