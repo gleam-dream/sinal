@@ -15,6 +15,7 @@
     decoding/1,
     log_warning/1,
     count_diagnostic/2,
+    create_once/2,
     diagnostics/0
 ]).
 
@@ -121,34 +122,38 @@ log_warning(Message) ->
     nil.
 
 %% Counts one occurrence of a diagnostic condition for an event name and
-%% returns the new total. The counter is created on first use and kept in
-%% `persistent_term` for the life of the node. Kinds are a closed set and
-%% names come from source, so the keys are bounded. Storing a new key does
-%% not trigger the global scan that replacing one does; the node-local lock
-%% stops two first occurrences from replacing each other's counter.
+%% returns the new total. Kinds are a closed set and names come from
+%% source, so the keys are bounded.
 count_diagnostic(Kind, Name) ->
-    Key = {sinal_diagnostic, Kind, Name},
-    Counter =
-        case persistent_term:get(Key, undefined) of
-            undefined ->
-                global:trans(
-                    {Key, self()},
-                    fun() ->
-                        case persistent_term:get(Key, undefined) of
-                            undefined ->
-                                New = atomics:new(1, [{signed, false}]),
-                                persistent_term:put(Key, New),
-                                New;
-                            Existing ->
-                                Existing
-                        end
-                    end,
-                    [node()]
-                );
-            Existing ->
-                Existing
-        end,
+    Counter = create_once({sinal_diagnostic, Kind, Name}, fun() ->
+        atomics:new(1, [{signed, false}])
+    end),
     atomics:add_get(Counter, 1, 1).
+
+%% The value under Key in `persistent_term`, made by Create on first use and
+%% kept for the life of the node. Storing a new key does not trigger the
+%% global scan that replacing one does; the node-local lock stops two first
+%% uses from replacing each other's value.
+create_once(Key, Create) ->
+    case persistent_term:get(Key, undefined) of
+        undefined ->
+            global:trans(
+                {Key, self()},
+                fun() ->
+                    case persistent_term:get(Key, undefined) of
+                        undefined ->
+                            Value = Create(),
+                            persistent_term:put(Key, Value),
+                            Value;
+                        Value ->
+                            Value
+                    end
+                end,
+                [node()]
+            );
+        Value ->
+            Value
+    end.
 
 %% Every diagnostic counter with its current total, sorted by event name and
 %% then kind. Reading scans the node's persistent terms; it is meant for an
