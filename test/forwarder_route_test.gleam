@@ -38,17 +38,6 @@ fn report_pid(ev: sinal.Event(Nil, Nil)) -> process.Subject(process.Pid) {
   subject
 }
 
-// Without a route, `sinal.emit` runs the handler in the caller, finished
-// before the call returns, so its message is already in the mailbox (a zero
-// timeout finds it).
-pub fn unrouted_emit_runs_handlers_in_the_caller_before_returning_test() {
-  let ev = empty_event(["route_test_unrouted", "e"])
-  let seen = report_pid(ev)
-
-  sinal.emit(ev, Nil, Nil)
-  process.receive(seen, 0) |> should.equal(Ok(process.self()))
-}
-
 // With a route, the handler runs in the forwarder process, and the emitter
 // returns while that handler is still blocked. A synchronous delivery would
 // deadlock here: the release is sent only after `emit` returns. After the

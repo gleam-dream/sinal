@@ -19,7 +19,7 @@
   #section(title: "Validation profiles", lead: "Shared tools validate formatting and design; direct commands compile and test behavior.", body: [
     #points(
       [`sh dev/test fast` builds Gleam, compiles authored Erlang directly, runs the package tests and builds and runs the usage examples.],
-      [`sh dev/test full` adds the focused native behavior program, the stress harness and every synchronized forwarder race. `gleam run -m benchmark` runs optional measurements directly.],
+      [`sh dev/test full` adds the stress harness and every synchronized forwarder race. `gleam run -m benchmark` runs optional measurements directly.],
       [Native compilation uses `erlc -Werror` for authored production and test Erlang and for the race-probe asset. Gleam's `--warnings-as-errors` does not promote native Erlang warnings, so this check is separate.],
       [`nix flake check` checks formatting without repairing the working tree. CI also directly invokes the imported `nix run .#design-gate-check -- docs/design .`. Shared pinned Snips synchronizes README excerpts from compiled and tested usage examples. Bespoke README equality and repository-local documentation-policy checkers remain removed. #adr(15)],
       [The runner streams command output and stops on a failed command. It does not parse test summaries or require custom receipts.],
@@ -34,7 +34,7 @@
       [Design integrity], [`nix run .#design-gate-check -- docs/design .`], [CI and design changes], [imported checker],
       [Package behavior], [`gleam test`], [fast, full], [mechanism],
       [Usage examples compile warning-free and run], [`gleam build --warnings-as-errors` and `gleam test` in `examples/usage`], [fast, full], [mechanism],
-      [Native dispatch, concurrency and incarnation races], [`gleam run -m focused_behavior`; `gleam run -m stress_test`; `python3 dev/check_forwarder.py`], [full], [mechanism for the bounded scenarios],
+      [Concurrency and incarnation races], [`gleam run -m stress_test`; `python3 dev/check_forwarder.py`], [full], [mechanism for the bounded scenarios],
       [Workload-dependent performance observation], [`gleam run -m benchmark`], [benchmark], [partial; no universal latency claim],
       [Semantic design fidelity and separate consumer use], [Design review and consumer packages], [on boundary changes], [convention],
     ))
@@ -63,14 +63,14 @@
   #section(title: "Focused checks and consumer obligations", lead: "Native harnesses and public consumers cover what unit tests cannot.", body: [
     #answers(title: "Verification contracts", accent: accent,
       responsibility: [Keep native behavior, typed boundaries, race guarantees and documentation examples executable.],
-      interface: [Package tests, the focused behavior and stress programs, the peer-VM startup check, the forwarder race harness, the formatter.],
+      interface: [Package tests, the stress program, the peer-VM startup check, the forwarder race harness, the formatter.],
       interactions: [Native telemetry is the differential oracle; consumer packages exercise public imports and real application types.],
       invariants: [Checks use the declared toolchain; barrier synchronization governs race evidence.],
       failure: [A behavior mismatch, compilation failure or race-probe failure fails its owning check.],
     )
     #subsection(title: "Native and race harnesses")[
       #points(
-        [The focused program verifies native attachment, decoded values and emitter-process identity. The stress harness exercises bounded attach and detach churn, concurrent emissions and span-context isolation. A seeded randomized fault run, six seconds in the package tests and twenty in the stress harness, attaches, detaches and kills owners while it suspends telemetry's handler table server, kills the janitor and the table holder and detaches bridges, then checks that no failed attach ran, that every live subscription delivers, that no detached or dead owner's callback runs and that killing every owner empties the subscriber table; the assertion carries the seed so that a failure can be replayed.],
+        [The package tests verify native attachment, decoded values and emitter-process identity. The stress harness exercises bounded attach and detach churn, concurrent emissions and span-context isolation. A seeded randomized fault run, six seconds in the package tests and twenty in the stress harness, attaches, detaches and kills owners while it suspends telemetry's handler table server, kills the janitor and the table holder and detaches bridges, then checks that no failed attach ran, that every live subscription delivers, that no detached or dead owner's callback runs and that killing every owner empties the subscriber table; the assertion carries the seed so that a failure can be replayed.],
         [The forwarder checker copies production source into a temporary directory and adds synchronization barriers there, leaving package source unchanged. Its scenarios select publication, admission-restart and drop-notice races, and an option selects a candidate source tree.],
         [The checker fails when its production anchors drift. An anchor failure requires updating the instrumentation and its race assertions together and is not evidence of a runtime defect.],
         [Native callback placement, in-flight detach and restart guarantees use process barriers. #adr(8) records why admission authority is incarnation-local.],

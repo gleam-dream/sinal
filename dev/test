@@ -10,7 +10,6 @@ ERL_LIBS="$PWD/build/dev/erlang" erlc -Werror -o build/native src/*.erl test/*.e
 gleam test
 (cd examples/usage && gleam build --warnings-as-errors && gleam test)
 if [ "$profile" = full ]; then
-  gleam run -m focused_behavior
   gleam run -m stress_test
   python3 dev/check_forwarder.py
 fi

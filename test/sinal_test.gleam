@@ -58,8 +58,10 @@ pub fn observe_runs_synchronously_and_detaches_test() {
       process.send(subject, #(count, name, process.self()))
     })
 
+  // The message is already in the mailbox when `emit` returns, so the
+  // handler finished first.
   sinal.emit(ev, 3, "Ada")
-  process.receive(subject, 100) |> should.equal(Ok(#(3, "Ada", caller)))
+  process.receive(subject, 0) |> should.equal(Ok(#(3, "Ada", caller)))
 
   sinal.detach(attachment) |> should.equal(Ok(Nil))
   sinal.emit(ev, 4, "Lin")
@@ -636,34 +638,6 @@ pub fn span_reserved_field_rejection_test() {
   ))
 }
 
-pub fn native_attach_and_emit_synchronous_delivery_test() {
-  let key_count = "delivery_count"
-  let key_user = "delivery_user"
-  let field_count = fields.field(key_count, dynamic.int, decode.int)
-  let field_user = fields.field(key_user, dynamic.string, decode.string)
-  let ev = sinal.event(["test", "sync", "delivery"], field_count, field_user)
-  let hid = "sync-delivery-handler"
-  let parent = process.self()
-  let subject = process.new_subject()
-  let handler = fn(selected_ev, count: Int, user: String) {
-    let calling_pid = process.self()
-    process.send(subject, #(sinal.name(selected_ev), count, user, calling_pid))
-    Ok(Nil)
-  }
-  let assert Ok(att) =
-    sinal.attach(
-      sinal.handler([ev], handler, fn(_, _) { Nil }) |> sinal.with_id(hid),
-    )
-  sinal.emit(ev, 100, "bob")
-  let assert Ok(#(ev_name, count, user, calling_pid)) =
-    process.receive(subject, 100)
-  ev_name |> should.equal(["test", "sync", "delivery"])
-  count |> should.equal(100)
-  user |> should.equal("bob")
-  calling_pid |> should.equal(parent)
-  sinal.detach(att) |> should.equal(Ok(Nil))
-}
-
 pub fn emitted_maps_carry_exactly_the_encoded_keys_test() {
   let ev =
     sinal.event(
@@ -883,9 +857,6 @@ fn term_equals(a: Dynamic, b: Dynamic) -> Bool
 
 @external(erlang, "scope_test_ffi", "telemetry_persist")
 fn telemetry_persist() -> Nil
-
-@external(erlang, "scope_test_ffi", "sleep")
-fn sleep(ms: Int) -> Nil
 
 @external(erlang, "scope_test_ffi", "is_native_integer")
 fn is_native_integer(term: Dynamic) -> Bool
@@ -1793,30 +1764,6 @@ pub fn run_span_nested_ordering_test() {
   sinal.detach(a2) |> should.equal(Ok(Nil))
   sinal.detach(a3) |> should.equal(Ok(Nil))
   sinal.detach(a4) |> should.equal(Ok(Nil))
-}
-
-pub fn synchronous_execution_in_caller_pid_and_slow_handler_blocks_test() {
-  let ev_name = ["sync_test", "blocking"]
-  let empty = fields.empty()
-  let ev = sinal.event(ev_name, empty, empty)
-  let hid = "sync-blocking-handler"
-  let subject = process.new_subject()
-
-  let handler = fn(_ev, _meas, _meta) {
-    sleep(25)
-    process.send(subject, "handler_finished")
-    Ok(Nil)
-  }
-  let assert Ok(att) =
-    sinal.attach(
-      sinal.handler([ev], handler, fn(_, _) { Nil }) |> sinal.with_id(hid),
-    )
-
-  // When emit returns, the slow handler has already finished
-  sinal.emit(ev, Nil, Nil)
-  process.receive(subject, 10) |> should.equal(Ok("handler_finished"))
-
-  sinal.detach(att) |> should.equal(Ok(Nil))
 }
 
 pub fn telemetry_persist_preserves_handlers_test() {

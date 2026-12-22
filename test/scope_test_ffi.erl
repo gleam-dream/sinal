@@ -19,7 +19,6 @@
     native_to_milliseconds/1,
     native_to_nanoseconds/1,
     telemetry_persist/0,
-    sleep/1,
     is_native_integer/1,
     is_positive_integer/1,
     is_non_negative_integer/1,
@@ -138,9 +137,6 @@ native_to_nanoseconds(Value) ->
 
 telemetry_persist() ->
     telemetry:persist().
-
-sleep(Ms) ->
-    timer:sleep(Ms).
 
 is_native_integer(Term) ->
     is_integer(Term).

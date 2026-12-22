@@ -13,11 +13,11 @@
 ## Validation
 
 - `sh dev/test fast`: Gleam build, independent `erlc -Werror` native build and `gleam test`.
-- `sh dev/test full`: the fast checks plus the focused native, stress and forwarder race checks. CI runs this profile.
+- `sh dev/test full`: the fast checks plus the stress and forwarder race checks. CI runs this profile.
 - `gleam run -m benchmark`: the optional benchmark program.
 - `cd examples/usage && gleam build --warnings-as-errors && gleam test` (and `gleam run`): the compiled usage examples; both gate profiles run them after the package tests.
 - `nix fmt` formats; CI calls `nix flake check` and the imported design check directly. `sh dev/test` only builds and runs tests.
-- `gleam run -m focused_behavior`, `gleam run -m stress_test`, `python3 dev/check_forwarder.py` (with `--scenario startup`, `delayed_sender` or `delayed_drop`): the native checks.
+- `gleam run -m stress_test`, `python3 dev/check_forwarder.py` (with `--scenario startup`, `delayed_sender` or `delayed_drop`): the native checks.
 - After design changes, render and run the imported design check.
 
 ## Constraints
