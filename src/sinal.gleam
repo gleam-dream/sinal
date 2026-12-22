@@ -328,7 +328,8 @@ pub fn handler(
     [] -> panic as "sinal.handler: no events"
     _ -> Nil
   }
-  case first_repeated(list.map(events, fn(event) { event.name }), []) {
+  let names = list.map(events, fn(event) { event.name })
+  case grammar.first_repeated(names) {
     Ok(repeated) ->
       panic as {
         "sinal.handler: event "
@@ -337,7 +338,6 @@ pub fn handler(
       }
     Error(Nil) -> Nil
   }
-  let names = list.map(events, fn(event) { event.name })
   let callback = fn(name, raw_measurements, raw_metadata) {
     dispatch(name, raw_measurements, raw_metadata, events, run, on_failure)
   }
@@ -667,24 +667,7 @@ pub fn describe_scope_error(error: SubscriptionScopeError) -> String {
 fn name_atoms(name: List(String), caller: String) -> List(Atom) {
   case name {
     [] -> panic as { caller <> ": the event name is empty" }
-    _ ->
-      list.map(name, fn(segment) {
-        grammar.to_atom(segment, caller:, what: "name segment")
-      })
-  }
-}
-
-fn first_repeated(
-  names: List(List(Atom)),
-  seen: List(List(Atom)),
-) -> Result(List(Atom), Nil) {
-  case names {
-    [] -> Error(Nil)
-    [name, ..rest] ->
-      case list.contains(seen, name) {
-        True -> Ok(name)
-        False -> first_repeated(rest, [name, ..seen])
-      }
+    _ -> grammar.segments(name, caller:)
   }
 }
 

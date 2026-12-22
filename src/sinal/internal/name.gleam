@@ -5,6 +5,8 @@
 
 import gleam/bit_array
 import gleam/erlang/atom.{type Atom}
+import gleam/erlang/process
+import gleam/list
 import gleam/string
 
 /// The grammar every name segment and field key must match.
@@ -32,6 +34,32 @@ pub fn to_atom(
       }
   }
 }
+
+/// The atoms of an event name, span name or route prefix. Panics as
+/// `to_atom` does.
+pub fn segments(name: List(String), caller caller: String) -> List(Atom) {
+  list.map(name, to_atom(_, caller:, what: "name segment"))
+}
+
+/// The first value that repeats an earlier one.
+pub fn first_repeated(values: List(a)) -> Result(a, Nil) {
+  repeated_after(values, [])
+}
+
+fn repeated_after(values: List(a), seen: List(a)) -> Result(a, Nil) {
+  case values {
+    [] -> Error(Nil)
+    [value, ..rest] ->
+      case list.contains(seen, value) {
+        True -> Ok(value)
+        False -> repeated_after(rest, [value, ..seen])
+      }
+  }
+}
+
+/// The registered name of a process, as text.
+@external(erlang, "erlang", "atom_to_binary")
+pub fn of_process(name: process.Name(a)) -> String
 
 pub fn is_valid(value: String) -> Bool {
   case value {

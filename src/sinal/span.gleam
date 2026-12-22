@@ -191,14 +191,7 @@ pub fn define(
 ) -> Span(start_metadata, extra_measurements, stop_metadata) {
   case name {
     [] -> panic as "sinal/span.define: the span name is empty"
-    _ ->
-      list.each(name, fn(segment) {
-        grammar.to_atom(
-          segment,
-          caller: "sinal/span.define",
-          what: "name segment",
-        )
-      })
+    _ -> grammar.segments(name, caller: "sinal/span.define")
   }
   reject_reserved(stop_measurements, "stop measurement", [
     "duration", "monotonic_time",

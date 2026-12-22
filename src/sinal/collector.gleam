@@ -70,6 +70,7 @@ import gleam/otp/actor
 import gleam/otp/supervision
 import gleam/result
 import sinal.{type Event, type Subscription}
+import sinal/internal/name as grammar
 
 /// The capacity of a collector built with `new`.
 pub const default_capacity = 1024
@@ -102,9 +103,6 @@ fn ffi_entries(name: process.Name(Message(entry))) -> List(entry)
 
 @external(erlang, "sinal_collector_ffi", "recorded")
 fn ffi_recorded(name: process.Name(Message(entry))) -> Int
-
-@external(erlang, "erlang", "atom_to_binary")
-fn name_to_string(name: process.Name(a)) -> String
 
 /// Describes a collector with the default capacity of 1,024 entries.
 /// Starts no process; pair it with `supervised`.
@@ -202,7 +200,7 @@ fn start_collector(
 }
 
 fn id_prefix(collector: Collector(entry)) -> String {
-  "sinal/collector:" <> name_to_string(collector.name) <> ":"
+  "sinal/collector:" <> grammar.of_process(collector.name) <> ":"
 }
 
 /// Adds one entry, overwriting the oldest when the collector is full. It

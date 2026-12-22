@@ -98,7 +98,6 @@ import gleam/dynamic.{type Dynamic}
 import gleam/erlang/atom.{type Atom}
 import gleam/erlang/process
 import gleam/int
-import gleam/list
 import gleam/otp/actor
 import gleam/otp/supervision
 import gleam/result
@@ -185,9 +184,6 @@ fn exchange(counters: Counters, index: Int, value: Int) -> Int
 
 @external(erlang, "sinal_forwarder_ffi", "decrement_floor")
 fn decrement_floor(counters: Counters, index: Int) -> Int
-
-@external(erlang, "erlang", "atom_to_binary")
-fn name_to_string(name: process.Name(a)) -> String
 
 const in_flight_index = 1
 
@@ -301,7 +297,7 @@ fn emit_dropped(forwarder: Forwarder, dropped: Dropped) -> Nil {
     sinal.encode_event(
       dropped_event(),
       dropped,
-      DroppedMetadata(forwarder: name_to_string(forwarder.name)),
+      DroppedMetadata(forwarder: grammar.of_process(forwarder.name)),
       caller: "sinal/forwarder",
     )
   ffi.telemetry_execute(name, measurements, metadata)
@@ -365,10 +361,13 @@ pub fn emit(
 ///
 /// Panics when a segment of `prefix` breaks the name grammar.
 pub fn route(prefix: List(String), forwarder: Forwarder) -> Nil {
-  route.put(prefix_atoms(prefix, "sinal/forwarder.route"), fn(name, m, d) {
-    let _ = forward(forwarder, name, m, d)
-    Nil
-  })
+  route.put(
+    grammar.segments(prefix, caller: "sinal/forwarder.route"),
+    fn(name, m, d) {
+      let _ = forward(forwarder, name, m, d)
+      Nil
+    },
+  )
 }
 
 /// Removes the route of exactly `prefix`, if there is one. Events it
@@ -376,7 +375,7 @@ pub fn route(prefix: List(String), forwarder: Forwarder) -> Nil {
 /// delivery. Events already handed to its forwarder are still delivered
 /// there, so they can run after later, now synchronous, events.
 pub fn unroute(prefix: List(String)) -> Nil {
-  route.erase(prefix_atoms(prefix, "sinal/forwarder.unroute"))
+  route.erase(grammar.segments(prefix, caller: "sinal/forwarder.unroute"))
 }
 
 /// Describes a refusal for logs.
@@ -385,12 +384,6 @@ pub fn describe_refusal(refusal: Refusal) -> String {
     CapacityExceeded -> "the forwarder is at capacity"
     ForwarderUnavailable -> "the forwarder is not running"
   }
-}
-
-fn prefix_atoms(prefix: List(String), caller: String) -> List(Atom) {
-  list.map(prefix, fn(segment) {
-    grammar.to_atom(segment, caller:, what: "name segment")
-  })
 }
 
 fn forward(
