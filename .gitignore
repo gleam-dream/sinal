@@ -3,6 +3,4 @@ erl_crash.dump
 *.beam
 .direnv/
 .render/
-**/.render/
-.artifacts/
 __pycache__/
