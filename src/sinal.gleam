@@ -110,6 +110,7 @@ import gleam/erlang/process.{type Pid}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
 import gleam/string
 import sinal/diagnostic
 import sinal/fields.{type FieldError, type Fields}
@@ -411,36 +412,53 @@ pub fn attach(subscription: Subscription) -> Result(Attachment, AttachError) {
 pub fn attach_all(
   subscriptions: List(Subscription),
 ) -> Result(List(Attachment), SubscriptionScopeError) {
-  attach_each(subscriptions, 0, [], [])
+  use attached <- result.map(
+    attach_each(subscriptions, 0, [], on_exception_cleanup_failure: fn(_) {
+      Nil
+    }),
+  )
+  list.reverse(attached) |> list.map(fn(entry) { entry.1 })
 }
 
+/// Attaches each subscription in order and returns the attachments with
+/// their indexes, newest first. A refused or raising attach detaches the
+/// earlier ones.
 fn attach_each(
   subscriptions: List(Subscription),
   index: Int,
-  cleanups: List(#(Int, fn() -> Result(Nil, Nil))),
-  attachments: List(Attachment),
-) -> Result(List(Attachment), SubscriptionScopeError) {
+  attached: List(#(Int, Attachment)),
+  on_exception_cleanup_failure reporter: fn(SubscriptionCleanupFailure) -> Nil,
+) -> Result(List(#(Int, Attachment)), SubscriptionScopeError) {
   case subscriptions {
-    [] -> Ok(list.reverse(attachments))
+    [] -> Ok(attached)
     [subscription, ..rest] ->
-      case ffi_acquire_subscription(fn() { attach(subscription) }) {
-        Acquired(Ok(attachment)) ->
+      case capture_work(fn() { attach(subscription) }) {
+        Returned(Ok(attachment)) ->
           attach_each(
             rest,
             index + 1,
-            [#(index, fn() { detach(attachment) }), ..cleanups],
-            [attachment, ..attachments],
+            [#(index, attachment), ..attached],
+            on_exception_cleanup_failure: reporter,
           )
-        Acquired(Error(error)) ->
+        Returned(Error(error)) ->
           Error(SubscriptionAttachFailed(
             index,
             error,
-            cleanup_subscriptions(cleanups),
+            cleanup_subscriptions(cleanups(attached)),
           ))
-        AcquisitionRaised(exception) ->
-          cleanup_and_reraise(cleanups, fn(_) { Nil }, exception)
+        Raised(exception) ->
+          cleanup_and_reraise(cleanups(attached), reporter, exception)
       }
   }
+}
+
+fn cleanups(
+  attached: List(#(Int, Attachment)),
+) -> List(#(Int, fn() -> Result(Nil, Nil))) {
+  list.map(attached, fn(entry) {
+    let #(index, attachment) = entry
+    #(index, fn() { detach(attachment) })
+  })
 }
 
 /// Removes a handler. Any process can detach it, not only its owner.
@@ -570,17 +588,14 @@ pub fn with_subscriptions(
   plan: SubscriptionPlan,
   work: fn() -> a,
 ) -> Result(SubscriptionCompletion(a), SubscriptionScopeError) {
-  case
-    acquire_subscriptions(plan.entries, 0, [], plan.exception_cleanup_reporter)
-  {
-    Ok(cleanups) ->
-      Ok(ffi_with_subscription_scope(
-        work,
-        cleanups,
-        plan.exception_cleanup_reporter,
-      ))
-    Error(error) -> Error(error)
-  }
+  let reporter = plan.exception_cleanup_reporter
+  use attached <- result.map(attach_each(
+    plan.entries,
+    0,
+    [],
+    on_exception_cleanup_failure: reporter,
+  ))
+  ffi_with_subscription_scope(work, cleanups(attached), reporter)
 }
 
 /// Describes an attach failure for logs.
@@ -697,15 +712,13 @@ fn dispatch(
 
 type BeamException
 
-type Acquisition(a) {
-  Acquired(a)
-  AcquisitionRaised(BeamException)
+type Captured(a) {
+  Returned(a)
+  Raised(BeamException)
 }
 
-@external(erlang, "sinal_scope_ffi", "acquire_subscription")
-fn ffi_acquire_subscription(
-  acquire: fn() -> Result(Attachment, AttachError),
-) -> Acquisition(Result(Attachment, AttachError))
+@external(erlang, "sinal_scope_ffi", "capture_work")
+fn capture_work(work: fn() -> a) -> Captured(a)
 
 @external(erlang, "sinal_scope_ffi", "cleanup_and_reraise")
 fn cleanup_and_reraise(
@@ -725,32 +738,3 @@ fn ffi_with_subscription_scope(
   cleanups: List(#(Int, fn() -> Result(Nil, Nil))),
   on_cleanup_failure: fn(SubscriptionCleanupFailure) -> Nil,
 ) -> SubscriptionCompletion(a)
-
-fn acquire_subscriptions(
-  subscriptions: List(Subscription),
-  index: Int,
-  cleanups: List(#(Int, fn() -> Result(Nil, Nil))),
-  on_exception_cleanup_failure: fn(SubscriptionCleanupFailure) -> Nil,
-) -> Result(List(#(Int, fn() -> Result(Nil, Nil))), SubscriptionScopeError) {
-  case subscriptions {
-    [] -> Ok(cleanups)
-    [subscription, ..rest] ->
-      case ffi_acquire_subscription(fn() { attach(subscription) }) {
-        Acquired(Ok(attachment)) ->
-          acquire_subscriptions(
-            rest,
-            index + 1,
-            [#(index, fn() { detach(attachment) }), ..cleanups],
-            on_exception_cleanup_failure,
-          )
-        Acquired(Error(error)) ->
-          Error(SubscriptionAttachFailed(
-            index,
-            error,
-            cleanup_subscriptions(cleanups),
-          ))
-        AcquisitionRaised(exception) ->
-          cleanup_and_reraise(cleanups, on_exception_cleanup_failure, exception)
-      }
-  }
-}
