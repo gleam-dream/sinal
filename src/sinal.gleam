@@ -171,7 +171,7 @@ pub fn metadata_fields(event: Event(m, d)) -> Fields(d) {
 /// `sinal/forwarder.route`. A routed event is handed to that forwarder and
 /// `emit` returns without waiting; when the forwarder is full or not
 /// running, the event is dropped and counted in the forwarder's
-/// `dropped_event`. Native telemetry catches callback errors, exits and
+/// `dropped_event`. Sinal catches callback errors, exits and
 /// throws; untrappable termination can still stop the executing process.
 /// Custom getters and encoders can raise before dispatch.
 pub fn emit(event: Event(m, d), measurements: m, metadata: d) -> Nil {
@@ -220,7 +220,7 @@ pub type HandlerFailure(e) {
 
 /// Why a scope could not detach one of its handlers. The union is closed.
 pub type CleanupFailure {
-  /// The handler was no longer attached, for example because telemetry
+  /// The handler was no longer attached, for example because Sinal
   /// removed it after it failed.
   AlreadyDetached
   /// Detaching raised; `description` is for logs.
@@ -682,8 +682,8 @@ fn dispatch(
   case list.find(events, fn(event) { event.name == event_name }) {
     Error(Nil) -> ffi.raise_callback_failure("unrecognized_event_descriptor")
     Ok(event) ->
-      // A decode failure skips this one invocation. Raising would make
-      // telemetry detach the handler for good, losing every later event.
+      // A decode failure skips this one invocation. Raising would remove
+      // the handler for good, losing every later event.
       case fields.decode(event.measurements, raw_measurements) {
         Error(error) -> on_failure(event, MalformedMeasurements(error))
         Ok(measurements) ->

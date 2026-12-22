@@ -27,7 +27,7 @@
 ////   })
 //// ```
 ////
-//// Native telemetry measures the timing fields; `duration_in`,
+//// The timing fields are in native time units; `duration_in`,
 //// `system_time_in` and `monotonic_time_in` read them in an explicit
 //// `TimeUnit`. The producer measures the span: it reads the clocks, runs
 //// the work and re-raises its exception. Each of the three events then

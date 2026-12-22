@@ -290,7 +290,7 @@ pub fn concurrent_drops_queue_single_report_message_test() {
   process.send(gate, Nil)
 }
 
-// (e) A raising handler is detached by native telemetry's own failure
+// (e) A raising handler is removed by Sinal's own failure
 // isolation; the forwarder process itself survives unchanged and keeps
 // draining later messages.
 pub fn raising_handler_is_detached_and_forwarder_survives_test() {

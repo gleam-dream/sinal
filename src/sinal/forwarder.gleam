@@ -37,9 +37,10 @@
 ////   yet started, or mid-restart) is refused with `ForwarderUnavailable` and
 ////   counted as `unavailable`. Neither blocks or retries, and a routed event
 ////   never falls back to inline delivery.
-//// - **Per-producer FIFO, no global order.** A single producer's forwarded
-////   events run in the order it sent them. Interleaving across producers is
-////   unspecified, as it already is for native telemetry handler order.
+//// - **Per-producer FIFO, no global order.** A single producer's events run
+////   in the order it sent them to one forwarder, and its unrouted events in
+////   the order it emitted them. Order across producers, across routes or
+////   across a route change is unspecified.
 //// - **The forwarder is the handler's `self()`.** Handlers run inside the
 ////   forwarder process. Process-dictionary context on the producer is not
 ////   carried across the hop. A span is timed in the producer and its
@@ -69,10 +70,6 @@
 ////   boundary.** Admission is a single atomic increment-then-check: it
 ////   never admits past capacity, but under concurrent load it can reject a
 ////   send that would have fit under a different ordering.
-//// - **Routed ordering holds per route.** A producer's events that resolve
-////   to the same forwarder keep its send order, and so do its unrouted
-////   ones. Events split across routes, or across a route change, have no
-////   relative order.
 //// - **Routes are node-global, set-up-time values.** They live in
 ////   `persistent_term`: an emit reads them without locking, and a node with
 ////   no routes pays one lookup per `sinal.emit`. Changing a route is
