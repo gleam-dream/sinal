@@ -209,6 +209,10 @@ pub fn an_owner_exit_is_cleaned_up_while_the_handler_table_is_stuck_test() {
 // The tables outlive their holder: the supervisor inherits them, and every
 // subscription keeps delivering across the holder's restart.
 pub fn a_restarted_holder_keeps_every_subscription_test() {
+  // Sinal's supervisor gives up after three restarts within about five
+  // seconds, and other tests kill the janitor. A new supervisor counts from
+  // zero, however soon after them this test runs.
+  restart_sinal()
   let event =
     sinal.event(["subscriber_table", "holder"], fields.int("n"), fields.empty())
   let seen = process.new_subject()
