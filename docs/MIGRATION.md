@@ -1,6 +1,6 @@
 # Migrating from Sinal 0.2 to 0.3
 
-Sinal 0.3 keeps subscriptions in its own table instead of the native handler table (see [ADR 0020](adr/0020-own-subscriptions-in-a-sinal-table-behind-one-bridge-per-event.md)). The Gleam API is unchanged apart from the new `sinal.handlers`, `sinal.Handler` and `sinal.HandlerName`; what changes is what native Erlang or Elixir code sees. Change the dependency to `sinal >= 0.3.0 and < 0.4.0` once 0.3.0 is released.
+Sinal 0.3 keeps subscriptions in its own table instead of the native handler table (see [ADR 0020](adr/0020-own-subscriptions-in-a-sinal-table-behind-one-bridge-per-event.md)). The Gleam API is unchanged apart from the new `sinal.handlers`, `sinal.Handler` and `sinal.HandlerName`; what changes is what native Erlang or Elixir code sees. Change the dependency to `sinal >= 0.3.0 and < 0.4.0`.
 
 | Change                                                                                      | Who must act                                                              |
 | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
