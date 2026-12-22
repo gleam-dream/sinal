@@ -28,7 +28,7 @@
 
 -export([
     create_tables/0,
-    attach/5,
+    attach/4,
     detach/2,
     bridge/4,
     registrations/0,
@@ -61,7 +61,8 @@ create_table(Name, Options) ->
         _ -> Name
     end.
 
-%% Attaches Callback under Id for EventNames, owned by Owner, the caller.
+%% Attaches under Id one callback for each event name in Callbacks, owned by
+%% Owner, the caller.
 %% Returns `{error, nil}` while a live owner holds Id. An id held by an owner
 %% that has exited passes to this one. A native bridge attach that raises is
 %% re-raised after the reservation is released, and no row is inserted.
@@ -71,7 +72,8 @@ create_table(Name, Options) ->
 %% application restarts during the attach, those tables are gone: the attach
 %% releases what it can of its reservation and raises, instead of writing a
 %% subscription into new tables that hold no reservation for it.
-attach(Id, EventNames, Owner, Token, Callback) ->
+attach(Id, Callbacks, Owner, Token) ->
+    EventNames = [Name || {Name, _} <- Callbacks],
     {Subscribers, Reservations} = ensure_started(),
     Reservation = {Id, Token, Owner, EventNames},
     try reserve(Subscribers, Reservations, Reservation) of
@@ -80,7 +82,7 @@ attach(Id, EventNames, Owner, Token, Callback) ->
         reserved ->
             try
                 lists:foreach(fun ensure_bridge/1, EventNames),
-                ets:insert(Subscribers, [{Name, Id, Token, Owner, Callback} || Name <- EventNames])
+                ets:insert(Subscribers, [{Name, Id, Token, Owner, Callback} || {Name, Callback} <- Callbacks])
             of
                 true -> {ok, nil}
             catch
@@ -232,7 +234,7 @@ run([{_, Id, Token, Owner, Callback} | Rest], EventName, Measurements, Metadata)
     case erlang:is_process_alive(Owner) of
         true ->
             try
-                Callback(EventName, Measurements, Metadata)
+                Callback(Measurements, Metadata)
             catch
                 Class:Reason:Stacktrace -> failed(EventName, Id, Token, Class, Reason, Stacktrace)
             end;

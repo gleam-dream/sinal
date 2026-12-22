@@ -243,8 +243,7 @@ pub opaque type Subscription {
   Subscription(
     id: Option(String),
     label: Option(String),
-    names: List(List(Atom)),
-    callback: fn(List(Atom), Dynamic, Dynamic) -> Nil,
+    callbacks: List(#(List(Atom), fn(Dynamic, Dynamic) -> Nil)),
   )
 }
 
@@ -338,10 +337,13 @@ pub fn handler(
       }
     Error(Nil) -> Nil
   }
-  let callback = fn(name, raw_measurements, raw_metadata) {
-    dispatch(name, raw_measurements, raw_metadata, events, run, on_failure)
-  }
-  Subscription(id: None, label: None, names:, callback:)
+  let callbacks =
+    list.map(events, fn(event) {
+      #(event.name, fn(raw_measurements, raw_metadata) {
+        dispatch(event, raw_measurements, raw_metadata, run, on_failure)
+      })
+    })
+  Subscription(id: None, label: None, callbacks:)
 }
 
 /// Gives the handler a stable id instead of a fresh one, as `attach`
@@ -389,7 +391,7 @@ pub fn with_label(subscription: Subscription, label: String) -> Subscription {
 /// attach re-raises, leaving no handler and the id free, and a handler is
 /// never installed later for it.
 pub fn attach(subscription: Subscription) -> Result(Attachment, AttachError) {
-  let Subscription(id:, label:, names:, callback:) = subscription
+  let Subscription(id:, label:, callbacks:) = subscription
   let raw_id = case id, label {
     Some(id), _ -> ffi.to_dynamic(id)
     None, Some(label) -> ffi.labelled_handler_id(label)
@@ -397,7 +399,7 @@ pub fn attach(subscription: Subscription) -> Result(Attachment, AttachError) {
   }
   let owner = process.self()
   let token = ffi.new_token()
-  case subscribers_attach(raw_id, names, owner, token, callback), id {
+  case subscribers_attach(raw_id, callbacks, owner, token), id {
     Ok(Nil), _ -> {
       janitor.watch_owner(owner)
       Ok(Attachment(raw_id, token))
@@ -484,10 +486,9 @@ pub fn detach(attachment: Attachment) -> Result(Nil, Nil) {
 @external(erlang, "sinal_subscribers_ffi", "attach")
 fn subscribers_attach(
   id: Dynamic,
-  names: List(List(Atom)),
+  callbacks: List(#(List(Atom), fn(Dynamic, Dynamic) -> Nil)),
   owner: Pid,
   token: ffi.Token,
-  callback: fn(List(Atom), Dynamic, Dynamic) -> Nil,
 ) -> Result(Nil, Nil)
 
 @external(erlang, "sinal_subscribers_ffi", "detach")
@@ -672,31 +673,26 @@ fn name_atoms(name: List(String), caller: String) -> List(Atom) {
 }
 
 fn dispatch(
-  event_name: List(Atom),
+  event: Event(m, d),
   raw_measurements: Dynamic,
   raw_metadata: Dynamic,
-  events: List(Event(m, d)),
   run: fn(Event(m, d), m, d) -> Result(Nil, e),
   on_failure: fn(Event(m, d), HandlerFailure(e)) -> Nil,
 ) -> Nil {
-  case list.find(events, fn(event) { event.name == event_name }) {
-    Error(Nil) -> ffi.raise_callback_failure("unrecognized_event_descriptor")
-    Ok(event) ->
-      // A decode failure skips this one invocation. Raising would remove
-      // the handler for good, losing every later event.
-      case fields.decode(event.measurements, raw_measurements) {
-        Error(error) -> on_failure(event, MalformedMeasurements(error))
-        Ok(measurements) ->
-          case fields.decode(event.metadata, raw_metadata) {
-            Error(error) -> on_failure(event, MalformedMetadata(error))
-            Ok(metadata) ->
-              case run(event, measurements, metadata) {
-                Ok(Nil) -> Nil
-                Error(error) -> {
-                  on_failure(event, HandlerReturned(error))
-                  ffi.raise_callback_failure("handler_returned_error")
-                }
-              }
+  // A decode failure skips this one invocation. Raising would remove
+  // the handler for good, losing every later event.
+  case fields.decode(event.measurements, raw_measurements) {
+    Error(error) -> on_failure(event, MalformedMeasurements(error))
+    Ok(measurements) ->
+      case fields.decode(event.metadata, raw_metadata) {
+        Error(error) -> on_failure(event, MalformedMetadata(error))
+        Ok(metadata) ->
+          case run(event, measurements, metadata) {
+            Ok(Nil) -> Nil
+            Error(error) -> {
+              on_failure(event, HandlerReturned(error))
+              ffi.raise_callback_failure("handler_returned_error")
+            }
           }
       }
   }
