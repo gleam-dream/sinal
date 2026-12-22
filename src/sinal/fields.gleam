@@ -490,7 +490,7 @@ fn single(
   let plan =
     Plan(
       keys: [native_key],
-      write: fn(value, map) { ffi.map_put(map, native_key, encode(value)) },
+      write: fn(value, map) { ffi.map_put(native_key, encode(value), map) },
       check: None,
       placeholder:,
     )

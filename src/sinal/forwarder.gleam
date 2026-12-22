@@ -176,10 +176,12 @@ fn new_counters() -> Counters
 @external(erlang, "sinal_forwarder_ffi", "shared_counters")
 fn shared_counters(name: process.Name(Message)) -> Counters
 
-@external(erlang, "sinal_forwarder_ffi", "add_get")
+@external(erlang, "atomics", "add_get")
 fn add_get(counters: Counters, index: Int, delta: Int) -> Int
 
-@external(erlang, "sinal_forwarder_ffi", "exchange")
+/// Sets a slot and returns its previous value, so a drain reads each count
+/// exactly once.
+@external(erlang, "atomics", "exchange")
 fn exchange(counters: Counters, index: Int, value: Int) -> Int
 
 @external(erlang, "sinal_forwarder_ffi", "decrement_floor")

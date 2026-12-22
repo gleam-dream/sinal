@@ -16,7 +16,7 @@ type TestCounters
 @external(erlang, "sinal_forwarder_ffi", "new_counters")
 fn test_new_counters() -> TestCounters
 
-@external(erlang, "sinal_forwarder_ffi", "add_get")
+@external(erlang, "atomics", "add_get")
 fn test_add_get(counters: TestCounters, index: Int, delta: Int) -> Int
 
 @external(erlang, "sinal_forwarder_ffi", "decrement_floor")

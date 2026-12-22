@@ -1,16 +1,11 @@
 -module(sinal_ffi).
 
 -export([
-    empty_map/0,
-    map_put/3,
     map_lookup/2,
-    is_native_map/1,
     is_missing_marker/1,
-    new_token/0,
     telemetry_execute/3,
     raise_callback_failure/1,
     span/4,
-    convert_native_time/2,
     unique_handler_id/0,
     labelled_handler_id/1,
     unique_correlation/0,
@@ -45,12 +40,6 @@ decoding(Decode) ->
             end
     end.
 
-empty_map() ->
-    #{}.
-
-map_put(Map, Key, Value) ->
-    Map#{Key => Value}.
-
 map_lookup(Map, Key) when is_map(Map) ->
     case Map of
         #{Key := Value} -> {present, Value};
@@ -59,16 +48,9 @@ map_lookup(Map, Key) when is_map(Map) ->
 map_lookup(_, _) ->
     not_a_map.
 
-is_native_map(Term) ->
-    is_map(Term).
-
 is_missing_marker(nil) -> true;
 is_missing_marker(undefined) -> true;
 is_missing_marker(_) -> false.
-
-%% A token that names one registration: no other attach gets the same one.
-new_token() ->
-    make_ref().
 
 telemetry_execute(EventName, Measurements, Metadata) ->
     telemetry:execute(EventName, Measurements, Metadata),
@@ -116,8 +98,6 @@ span(EventPrefix, StartMetadata, SpanFun, Dispatch) ->
     end.
 
 merge_context(Metadata, Context) -> Metadata#{telemetry_span_context => Context}.
-
-convert_native_time(Value, Unit) -> erlang:convert_time_unit(Value, native, Unit).
 
 unique_handler_id() ->
     {sinal_handler, erlang:unique_integer([positive])}.

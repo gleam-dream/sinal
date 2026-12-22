@@ -92,25 +92,25 @@ pub type ExceptionKind {
   ExceptionThrow
 }
 
-@external(erlang, "sinal_ffi", "convert_native_time")
-fn convert_native_time(value: Int, unit: TimeUnit) -> Int
+@external(erlang, "erlang", "convert_time_unit")
+fn convert_time_unit(value: Int, from: TimeUnit, to: TimeUnit) -> Int
 
 /// Converts a native span duration to `unit`.
 pub fn duration_in(duration: NativeDuration, unit: TimeUnit) -> Int {
   let NativeDuration(value) = duration
-  convert_native_time(value, unit)
+  convert_time_unit(value, Native, unit)
 }
 
 /// Converts a native system timestamp to `unit`.
 pub fn system_time_in(time: SystemTime, unit: TimeUnit) -> Int {
   let SystemTime(value) = time
-  convert_native_time(value, unit)
+  convert_time_unit(value, Native, unit)
 }
 
 /// Converts a native monotonic timestamp to `unit`.
 pub fn monotonic_time_in(time: MonotonicTime, unit: TimeUnit) -> Int {
   let MonotonicTime(value) = time
-  convert_native_time(value, unit)
+  convert_time_unit(value, Native, unit)
 }
 
 /// The exception reason as a native term, which may be any BEAM value.

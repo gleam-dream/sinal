@@ -5,8 +5,6 @@
     find_target/1,
     new_counters/0,
     shared_counters/1,
-    add_get/3,
-    exchange/3,
     decrement_floor/2,
     put_route/2,
     erase_route/1,
@@ -49,14 +47,6 @@ shared_counters(Name) ->
         Counters ->
             Counters
     end.
-
-add_get(Ref, Index, Delta) ->
-    atomics:add_get(Ref, Index, Delta).
-
-%% Atomically reads a slot and resets it to Value, returning the prior
-%% reading. Used to drain a counter exactly once per cycle.
-exchange(Ref, Index, Value) ->
-    atomics:exchange(Ref, Index, Value).
 
 %% Floored decrement is also used by best-effort diagnostic counters that
 %% may be drained across a restart. Admission uses separate counters belonging
