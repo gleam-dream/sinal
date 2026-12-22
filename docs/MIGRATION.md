@@ -17,7 +17,7 @@ Sinal 0.3 keeps subscriptions in its own table instead of the native handler tab
 
 ## A stable id is not a native handler id
 
-**What changed.** A `with_id` id names a Sinal registration. It is still refused with `AlreadyExists` while a live owner holds it and still passes to a new owner after its owner exits, but `:telemetry.detach(id)` no longer finds it, and a native handler may use the same id without conflict.
+**What changed.** A `with_id` id names a Sinal registration. It is still refused with `AlreadyExists` while a live owner holds it and still passes to a new owner after its owner exits, but `:telemetry.detach(id)` no longer finds it, and a native handler may use the same id without conflict. If one does, `:telemetry.detach(id)` removes that native handler.
 
 **What to do.** Detach through the attachment with `sinal.detach`, from any process.
 
