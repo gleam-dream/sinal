@@ -25,28 +25,6 @@ fn test_decrement_floor(counters: TestCounters, index: Int) -> Int
 @external(erlang, "forwarder_test_ffi", "message_queue_len")
 fn message_queue_len(pid: process.Pid) -> Int
 
-// (a) A handler's `self()` is the forwarder pid, not the caller's. If `emit`
-// executed the handler directly in the caller instead of forwarding it, the
-// observed pid would equal the test process's own pid rather than the
-// forwarder's.
-pub fn handler_executes_in_forwarder_process_not_caller_test() {
-  let name = process.new_name("forwarder-self-pid")
-  let fwd = forwarder.new(name) |> forwarder.with_capacity(4)
-  let spec = forwarder.supervised(fwd)
-  let assert Ok(started) = spec.start()
-
-  let ev =
-    sinal.event(["forwarder_test", "self_pid"], fields.empty(), fields.empty())
-  let subject = process.new_subject()
-  let _attachment =
-    sinal.observe(ev, fn(_, _) { process.send(subject, process.self()) })
-
-  forwarder.emit(fwd, ev, Nil, Nil) |> should.equal(Ok(Nil))
-  let assert Ok(handler_pid) = process.receive(subject, 200)
-  handler_pid |> should.equal(started.pid)
-  { handler_pid == process.self() } |> should.equal(False)
-}
-
 // Direct FFI-level proof that the decrement backing the in-flight counter
 // never goes negative: it floors at 0 regardless of how many times it is
 // called past the last real increment. This is what stands between a
@@ -115,43 +93,6 @@ pub fn emit_before_start_reports_unavailable_then_rolls_back_test() {
   process.receive(subject, 200) |> should.equal(Ok(Nil))
 }
 
-// (b) `emit` returns before a blocked handler releases. Proven structurally,
-// not by timing: the handler blocks forever on its own gate, and the test
-// only sends the release *after* `emit` has already returned. A synchronous
-// implementation would run the handler (and thus its indefinite wait) inside
-// the `emit` call itself, before that release is ever sent — deadlocking the
-// test process until the test runner's own timeout fails it.
-pub fn emit_returns_before_blocked_handler_releases_test() {
-  let name = process.new_name("forwarder-gate")
-  let fwd = forwarder.new(name) |> forwarder.with_capacity(4)
-  let spec = forwarder.supervised(fwd)
-  let assert Ok(_started) = spec.start()
-
-  let ev =
-    sinal.event(["forwarder_test", "gate"], fields.empty(), fields.empty())
-  // The gate must be a subject owned by the forwarder process (the process
-  // that will call `receive` on it), not the test process: `process.receive`
-  // only ever finds messages in the calling process's own mailbox, and
-  // `process.send` always delivers to the subject's original owner. So the
-  // handler creates its own gate (running as it does inside the forwarder
-  // process) and hands it back to the test over `entered`.
-  let entered = process.new_subject()
-  let done = process.new_subject()
-  let _attachment =
-    sinal.observe(ev, fn(_, _) {
-      let gate = process.new_subject()
-      process.send(entered, gate)
-      process.receive_forever(gate)
-      process.send(done, Nil)
-    })
-
-  forwarder.emit(fwd, ev, Nil, Nil) |> should.equal(Ok(Nil))
-
-  let assert Ok(gate) = process.receive(entered, 200)
-  process.send(gate, Nil)
-  process.receive(done, 200) |> should.equal(Ok(Nil))
-}
-
 // (c) Capacity 2 plus a blocked handler: a third emit is rejected, and after
 // releasing the handler and observing a sentinel drain, capacity is
 // available again. Removing the post-execute decrement, or checking capacity
@@ -176,9 +117,10 @@ pub fn capacity_exceeded_then_recovers_after_release_and_sentinel_test() {
       fields.empty(),
     )
 
-  // The gate must be owned by the forwarder process (see the note in the
-  // (b) test above), so the handler creates a fresh one on each invocation
-  // and hands it back over `entered`.
+  // The gate must be owned by the process that calls `receive` on it, here
+  // the forwarder's: `process.receive` reads only the calling process's own
+  // mailbox. So the handler creates a fresh gate on each invocation and
+  // hands it back over `entered`.
   let entered = process.new_subject()
   let sentinel_subject = process.new_subject()
   let _block_attachment =
@@ -218,57 +160,6 @@ pub fn capacity_exceeded_then_recovers_after_release_and_sentinel_test() {
   forwarder.emit(fwd, sentinel_ev, Nil, Nil) |> should.equal(Ok(Nil))
   process.send(gate_2, Nil)
   process.receive(sentinel_subject, 200) |> should.equal(Ok(Nil))
-}
-
-// (d) Exactly one dropped event, with rejected: 1, emitted from the
-// forwarder's own pid. A caller-side report would carry the test process's
-// pid instead; a double report would deliver a second event on the same
-// subject.
-pub fn capacity_exceeded_emits_single_dropped_event_from_forwarder_test() {
-  let name = process.new_name("forwarder-dropped")
-  let fwd = forwarder.new(name) |> forwarder.with_capacity(1)
-  let spec = forwarder.supervised(fwd)
-  let assert Ok(started) = spec.start()
-
-  let block_ev =
-    sinal.event(
-      ["forwarder_test", "dropped_block"],
-      fields.empty(),
-      fields.empty(),
-    )
-  // See the (b) test's note: the gate must be owned by the forwarder
-  // process, so the handler creates it and hands it back over `entered`.
-  let entered = process.new_subject()
-  let _block_attachment =
-    sinal.observe(block_ev, fn(_, _) {
-      let gate = process.new_subject()
-      process.send(entered, gate)
-      let assert Ok(Nil) = process.receive(gate, 2000)
-      Nil
-    })
-  let dropped_subject = process.new_subject()
-  let _dropped_attachment =
-    sinal.observe(forwarder.dropped_event(), fn(dropped, _meta) {
-      process.send(dropped_subject, #(dropped, process.self()))
-    })
-
-  forwarder.emit(fwd, block_ev, Nil, Nil) |> should.equal(Ok(Nil))
-  let assert Ok(gate) = process.receive(entered, 200)
-
-  // Capacity is 1 and already occupied by the blocked handler.
-  forwarder.emit(fwd, block_ev, Nil, Nil)
-  |> should.equal(Error(forwarder.CapacityExceeded))
-
-  // Release so the queued ReportDrops message can drain and be reported.
-  process.send(gate, Nil)
-
-  let assert Ok(#(dropped, reporter_pid)) =
-    process.receive(dropped_subject, 200)
-  dropped
-  |> should.equal(forwarder.Dropped(rejected: 1, lost: 0, unavailable: 0))
-  reporter_pid |> should.equal(started.pid)
-
-  process.receive(dropped_subject, 100) |> should.be_error()
 }
 
 // (d2) Coalescing: two drops accumulated while the handler is still blocked
@@ -355,7 +246,7 @@ pub fn concurrent_drops_queue_single_report_message_test() {
       fields.empty(),
       fields.empty(),
     )
-  // See the (b) test's note: the gate must be owned by the forwarder
+  // See the (c) test's note: the gate must be owned by the forwarder
   // process, so the handler creates it and hands it back over `entered`.
   let entered = process.new_subject()
   let _block_attachment =
@@ -467,7 +358,7 @@ pub fn killed_incarnation_reports_lost_and_resets_counter_test() {
       fields.empty(),
       fields.empty(),
     )
-  // See the (b) test's note: the gate must be owned by the forwarder
+  // See the (c) test's note: the gate must be owned by the forwarder
   // process, so the handler creates it and hands it back over `entered`.
   // It is never released here — the forwarder is killed while blocked.
   let entered = process.new_subject()

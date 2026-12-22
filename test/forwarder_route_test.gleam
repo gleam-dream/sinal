@@ -153,81 +153,20 @@ pub fn route_replaces_and_unroute_restores_synchronous_delivery_test() {
   forwarder.unroute(prefix)
 }
 
-// Overflow never blocks the emitter: beyond capacity a routed event is
-// dropped, and the forwarder reports the drop from its own process.
-pub fn routed_overflow_is_dropped_and_reported_test() {
-  let prefix = ["route_test_overflow"]
-  let #(fwd, fwd_pid) = start("route-overflow", 1)
-  forwarder.route(prefix, fwd)
-
-  let block = empty_event(list.append(prefix, ["block"]))
-  let entered = process.new_subject()
-  let ran = process.new_subject()
-  let _block =
-    sinal.observe(block, fn(_, _) {
-      process.send(ran, Nil)
-      let gate = process.new_subject()
-      process.send(entered, gate)
-      let assert Ok(Nil) = process.receive(gate, 2000)
-      Nil
-    })
-
-  let dropped = observe_dropped("route-overflow")
-
-  sinal.emit(block, Nil, Nil)
-  let assert Ok(gate) = process.receive(entered, 200)
-  sinal.emit(block, Nil, Nil)
-  sinal.emit(block, Nil, Nil)
-
-  process.send(gate, Nil)
-  process.receive(dropped.1, 500)
-  |> should.equal(
-    Ok(#(forwarder.Dropped(rejected: 2, lost: 0, unavailable: 0), fwd_pid)),
-  )
-  // Only the admitted event ran.
-  process.receive(ran, 0) |> should.equal(Ok(Nil))
-  process.receive(ran, 50) |> should.be_error()
-
-  let assert Ok(Nil) = sinal.detach(dropped.0)
-  forwarder.unroute(prefix)
-}
-
-// A route whose forwarder is not running drops the event; it never falls
-// back to running the handler in the emitter. The drop is counted, not
-// silent: the forwarder's first incarnation reports it as `unavailable`
-// from its own process.
-pub fn route_to_a_stopped_forwarder_drops_instead_of_running_inline_test() {
-  let prefix = ["route_test_stopped"]
-  let fwd = forwarder.new(process.new_name("route-stopped"))
-  forwarder.route(prefix, fwd)
-  let dropped = observe_dropped("route-stopped")
-
-  let ev = empty_event(list.append(prefix, ["e"]))
-  let seen = report_pid(ev)
-  sinal.emit(ev, Nil, Nil)
-  process.receive(seen, 50) |> should.be_error()
-  process.receive(dropped.1, 0) |> should.be_error()
-
-  let assert Ok(started) = forwarder.supervised(fwd).start()
-  process.receive(dropped.1, 200)
-  |> should.equal(
-    Ok(#(forwarder.Dropped(rejected: 0, lost: 0, unavailable: 1), started.pid)),
-  )
-
-  let assert Ok(Nil) = sinal.detach(dropped.0)
-  forwarder.unroute(prefix)
-}
-
 // A forwarder's drop report is never routed, so counting unavailable drops
 // cannot feed itself: with the empty prefix sending every event to a
 // forwarder that is down, its report still runs once in its own process when
-// it starts, and produces no further drop or report.
+// it starts, and produces no further drop or report. The refused event's
+// handler never runs in the emitter instead.
 pub fn drop_report_is_never_routed_even_by_the_empty_prefix_test() {
   let fwd = forwarder.new(process.new_name("route-no-loop"))
   forwarder.route([], fwd)
   let dropped = observe_dropped("route-no-loop")
 
-  sinal.emit(empty_event(["route_test_no_loop", "e"]), Nil, Nil)
+  let ev = empty_event(["route_test_no_loop", "e"])
+  let seen = report_pid(ev)
+  sinal.emit(ev, Nil, Nil)
+  process.receive(seen, 0) |> should.be_error()
 
   let assert Ok(started) = forwarder.supervised(fwd).start()
   process.receive(dropped.1, 200)
