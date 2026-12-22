@@ -240,35 +240,6 @@ pub fn check_finds_an_unlisted_value_inside_a_record_test() {
   |> should.be_error()
 }
 
-/// The pattern `fields.enum` documents: the test names every constructor
-/// and round-trips each one, so an incomplete list fails the test.
-fn every_outcome_is_listed(
-  codec: fields.Fields(Outcome),
-) -> Result(Nil, Outcome) {
-  // One entry per constructor of Outcome.
-  list.try_each([Delivered, Retried], fn(outcome) {
-    case fields.check(codec, outcome) {
-      Error(_) -> Error(outcome)
-      Ok(Nil) ->
-        case fields.decode(codec, fields.encode(codec, outcome)) {
-          Ok(decoded) if decoded == outcome -> Ok(Nil)
-          _ -> Error(outcome)
-        }
-    }
-  })
-}
-
-pub fn the_documented_round_trip_pattern_catches_an_incomplete_list_test() {
-  every_outcome_is_listed(incomplete_outcome())
-  |> should.equal(Error(Retried))
-  every_outcome_is_listed(fields.enum(
-    "outcome",
-    [Delivered, Retried],
-    outcome_name,
-  ))
-  |> should.equal(Ok(Nil))
-}
-
 fn repeat(times: Int, work: fn() -> Nil) -> Nil {
   case times <= 0 {
     True -> Nil

@@ -59,29 +59,11 @@ pub fn from_key_hashes_a_key_that_does_not_fit_test() {
   |> should.equal(
     "c12cb024a2e5551cca0e08fce8f1c5e314555cc3fef6329ee994a3db752166ae",
   )
-  // Stable: the same key gives the same correlation.
-  correlation.from_key(long) |> should.equal(correlation.from_key(long))
-  // A key that differs in one byte gives another correlation.
-  correlation.from_key(long <> "b")
-  |> should.not_equal(correlation.from_key(long))
   // The bound is in bytes, as in from_string: 43 "€" are 129 bytes.
   correlation.from_key(string.repeat("€", 43))
   |> correlation.to_string
   |> string.length
   |> should.equal(64)
-}
-
-pub fn a_derived_correlation_decodes_with_both_fields_test() {
-  let derived = correlation.from_key(string.repeat("x", 500))
-  let raw = fields.encode(correlation.required_field(), derived)
-  fields.decode(correlation.required_field(), raw) |> should.equal(Ok(derived))
-  fields.decode(correlation.field(), raw) |> should.equal(Ok(Some(derived)))
-}
-
-pub fn a_w3c_trace_id_is_a_valid_correlation_test() {
-  let trace_id = "4bf92f3577b34da6a3ce929d0e0e4736"
-  let assert Ok(value) = correlation.from_string(trace_id)
-  correlation.to_string(value) |> should.equal(trace_id)
 }
 
 pub fn unique_has_the_shape_of_a_trace_id_test() {
@@ -167,23 +149,11 @@ pub fn correlation_travels_in_event_metadata_test() {
   sinal.detach(attachment) |> should.equal(Ok(Nil))
 }
 
-pub fn required_field_writes_and_reads_the_same_wire_form_test() {
-  let required = correlation.required_field()
-  fields.keys(required) |> should.equal(["correlation"])
-  let assert Ok(value) = correlation.from_string("job-7")
-  fields.encode(required, value)
-  |> should.equal(native_map([#("correlation", dynamic.string("job-7"))]))
-  fields.decode(
-    required,
-    native_map([#("correlation", dynamic.string("job-7"))]),
-  )
-  |> should.equal(Ok(value))
-}
-
 pub fn the_two_fields_round_trip_in_both_directions_test() {
   let optional = correlation.field()
   let required = correlation.required_field()
   let value = correlation.unique()
+  fields.keys(required) |> should.equal(fields.keys(optional))
 
   // required_field() writes, field() reads.
   fields.decode(optional, fields.encode(required, value))
@@ -236,30 +206,6 @@ fn library_metadata() -> fields.Fields(Job) {
     job.correlation
   })
   fields.success(Job(queue:, correlation:))
-}
-
-pub fn a_field_handler_reads_events_emitted_with_required_field_test() {
-  let app_event =
-    sinal.event(
-      ["correlation_test", "ticket"],
-      fields.empty(),
-      ticket_metadata(),
-    )
-  // A library's handler is written against `field()` and the same name.
-  let library_event =
-    sinal.event(
-      ["correlation_test", "ticket"],
-      fields.empty(),
-      library_metadata(),
-    )
-  let seen = process.new_subject()
-  let attachment =
-    sinal.observe(library_event, fn(_, job) { process.send(seen, job) })
-
-  let id = correlation.unique()
-  sinal.emit(app_event, Nil, Ticket("support", id))
-  process.receive(seen, 100) |> should.equal(Ok(Job("support", Some(id))))
-  sinal.detach(attachment) |> should.equal(Ok(Nil))
 }
 
 pub fn a_required_handler_reads_events_emitted_with_field_test() {

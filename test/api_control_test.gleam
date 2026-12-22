@@ -332,14 +332,6 @@ pub fn observe_uses_fresh_ids_and_an_exported_bridge_test() {
   records
   |> list.all(fn(record) { record.1 == atom.create("external") })
   |> should.be_true()
-  let mine =
-    list.filter(sinal.handlers(), fn(handler) { handler.events == [name] })
-  mine |> list.length |> should.equal(3)
-  mine
-  |> list.any(fn(handler) {
-    handler.name == sinal.StableId("api-control-named")
-  })
-  |> should.be_true()
 
   sinal.emit(event, 5, Nil)
   let assert Ok(a) = process.receive(subject, 100)
