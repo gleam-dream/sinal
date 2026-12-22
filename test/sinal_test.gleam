@@ -679,9 +679,9 @@ pub fn handler_returned_error_invokes_failure_observer_and_removes_handler_test(
   is_callback_failure_reason(rec.reason, "handler_returned_error")
   |> should.equal(True)
   rec.has_stacktrace |> should.equal(True)
-  term_equals(rec.handler_id, ffi.to_dynamic(hid)) |> should.equal(True)
+  rec.handler_id |> should.equal(ffi.to_dynamic(hid))
   // Sinal reports no handler configuration.
-  term_equals(rec.handler_config, ffi.to_dynamic(Nil)) |> should.equal(True)
+  rec.handler_config |> should.equal(ffi.to_dynamic(Nil))
   let _ = native.detach(listener_id)
 
   sinal.detach(att) |> should.equal(Error(Nil))
@@ -727,9 +727,9 @@ pub fn unexpected_callback_crash_not_converted_to_typed_error_test() {
   rec.kind |> should.equal("error")
   is_panic_reason(rec.reason, "unexpected crash") |> should.equal(True)
   rec.has_stacktrace |> should.equal(True)
-  term_equals(rec.handler_id, ffi.to_dynamic(hid)) |> should.equal(True)
+  rec.handler_id |> should.equal(ffi.to_dynamic(hid))
   // Sinal reports no handler configuration.
-  term_equals(rec.handler_config, ffi.to_dynamic(Nil)) |> should.equal(True)
+  rec.handler_config |> should.equal(ffi.to_dynamic(Nil))
   let _ = native.detach(listener_id)
 
   // Handler was removed
@@ -763,8 +763,6 @@ pub type CatchOutcome(a) {
 pub type TelemetryFailureRecord {
   TelemetryFailureRecord(
     has_valid_times: Bool,
-    monotonic_time: Int,
-    system_time: Int,
     event_name: List(String),
     handler_id: Dynamic,
     handler_config: Dynamic,
@@ -826,20 +824,8 @@ fn is_callback_failure_reason(reason: Dynamic, expected: String) -> Bool
 @external(erlang, "scope_test_ffi", "is_panic_reason")
 fn is_panic_reason(reason: Dynamic, expected: String) -> Bool
 
-@external(erlang, "scope_test_ffi", "term_equals")
-fn term_equals(a: Dynamic, b: Dynamic) -> Bool
-
 @external(erlang, "scope_test_ffi", "telemetry_persist")
 fn telemetry_persist() -> Nil
-
-@external(erlang, "scope_test_ffi", "is_native_integer")
-fn is_native_integer(term: Dynamic) -> Bool
-
-@external(erlang, "scope_test_ffi", "is_positive_integer")
-fn is_positive_integer(term: Dynamic) -> Bool
-
-@external(erlang, "scope_test_ffi", "is_non_negative_integer")
-fn is_non_negative_integer(term: Dynamic) -> Bool
 
 @external(erlang, "scope_test_ffi", "is_native_reference")
 fn is_native_reference(term: Dynamic) -> Bool
@@ -1150,25 +1136,13 @@ pub fn run_span_ordinary_success_test() {
   let assert Ok(#(start_meas, start_meta)) = process.receive(start_subject, 100)
   start_meta.metadata.method |> should.equal("GET")
   start_meta.metadata.route |> should.equal("/api/items")
-  is_positive_integer(
-    dynamic.int(span.system_time_in(start_meas.system_time, span.Native)),
-  )
-  |> should.equal(True)
-  is_native_integer(
-    dynamic.int(span.monotonic_time_in(start_meas.monotonic_time, span.Native)),
-  )
+  { span.system_time_in(start_meas.system_time, span.Native) > 0 }
   |> should.equal(True)
 
   let assert Ok(#(stop_meas, stop_meta)) = process.receive(stop_subject, 100)
   stop_meas.extra.bytes |> should.equal(1024)
   stop_meta.metadata.status |> should.equal(200)
-  is_non_negative_integer(
-    dynamic.int(span.duration_in(stop_meas.duration, span.Native)),
-  )
-  |> should.equal(True)
-  is_native_integer(
-    dynamic.int(span.monotonic_time_in(stop_meas.monotonic_time, span.Native)),
-  )
+  { span.duration_in(stop_meas.duration, span.Native) >= 0 }
   |> should.equal(True)
 
   // Context equality within one invocation and native reference check
@@ -1177,11 +1151,6 @@ pub fn run_span_ordinary_success_test() {
   is_native_reference(span_context_term(stop_meta.context))
   |> should.equal(True)
   start_meta.context |> should.equal(stop_meta.context)
-  term_equals(
-    span_context_term(start_meta.context),
-    span_context_term(stop_meta.context),
-  )
-  |> should.equal(True)
 
   sinal.detach(att1) |> should.equal(Ok(Nil))
   sinal.detach(att2) |> should.equal(Ok(Nil))
@@ -1311,14 +1280,7 @@ pub fn run_span_exception_reraise_and_event_test() {
     #(class, exc_meta.context) |> should.equal(#(class, start_meta.context))
     is_native_reference(span_context_term(exc_meta.context))
     |> should.equal(True)
-    is_non_negative_integer(
-      dynamic.int(span.duration_in(meas.duration, span.Native)),
-    )
-    |> should.equal(True)
-    is_native_integer(
-      dynamic.int(span.monotonic_time_in(meas.monotonic_time, span.Native)),
-    )
-    |> should.equal(True)
+    { span.duration_in(meas.duration, span.Native) >= 0 } |> should.equal(True)
     // The event carries the reason and the stacktrace that are re-raised.
     #(class, span.stacktrace_to_dynamic(exc_meta.stacktrace))
     |> should.equal(#(class, stacktrace))

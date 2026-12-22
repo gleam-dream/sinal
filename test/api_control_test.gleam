@@ -21,9 +21,6 @@ fn catch_exception(work: fn() -> a) -> Caught(a)
 @external(erlang, "scope_test_ffi", "raise_test_throw")
 fn raise_test_throw(reason: String) -> a
 
-@external(erlang, "scope_test_ffi", "term_equals")
-fn term_equals(a: Dynamic, b: Dynamic) -> Bool
-
 @external(erlang, "scope_test_ffi", "has_origin_frame")
 fn has_origin_frame(
   stacktrace: Dynamic,
@@ -146,8 +143,7 @@ pub fn subscription_work_exception_cleans_mixed_handlers_test() {
   case caught {
     CaughtException(class, reason, stacktrace) -> {
       class |> should.equal("throw")
-      term_equals(reason, ffi.to_dynamic("mixed_work_throw"))
-      |> should.equal(True)
+      reason |> should.equal(ffi.to_dynamic("mixed_work_throw"))
       has_origin_frame(stacktrace, "scope_test_ffi", "raise_test_throw")
       |> should.equal(True)
     }

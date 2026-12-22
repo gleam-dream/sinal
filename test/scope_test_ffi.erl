@@ -6,11 +6,9 @@
     raise_test_error/1,
     raise_test_exit/1,
     raise_test_throw/1,
-    is_stacktrace_list/1,
     decode_failure_event/2,
     is_callback_failure_reason/2,
     is_panic_reason/2,
-    term_equals/2,
     native_map/1,
     native_emit/3,
     panic_message/1,
@@ -19,9 +17,6 @@
     native_to_milliseconds/1,
     native_to_nanoseconds/1,
     telemetry_persist/0,
-    is_native_integer/1,
-    is_positive_integer/1,
-    is_non_negative_integer/1,
     is_native_reference/1,
     has_origin_frame/3,
     get_otp_release/0,
@@ -54,12 +49,9 @@ raise_test_exit(Reason) ->
 raise_test_throw(Reason) ->
     erlang:throw(Reason).
 
-is_stacktrace_list(Stacktrace) ->
-    is_list(Stacktrace) andalso length(Stacktrace) > 0.
-
 decode_failure_event(Measurements, Metadata) ->
-    Monotonic = maps:get(monotonic_time, Measurements, 0),
-    System = maps:get(system_time, Measurements, 0),
+    Monotonic = maps:get(monotonic_time, Measurements, missing),
+    System = maps:get(system_time, Measurements, missing),
     RawEventName = maps:get(event_name, Metadata, []),
     EventName = [atom_to_binary(A, utf8) || A <- RawEventName],
     HandlerId = maps:get(handler_id, Metadata, nil),
@@ -74,8 +66,6 @@ decode_failure_event(Measurements, Metadata) ->
     HasValidTimes = is_integer(Monotonic) andalso is_integer(System),
     {telemetry_failure_record,
         HasValidTimes,
-        Monotonic,
-        System,
         EventName,
         HandlerId,
         HandlerConfig,
@@ -90,15 +80,8 @@ is_callback_failure_reason(_, _) ->
 
 is_panic_reason(#{gleam_error := panic, message := Msg}, Expected) when is_binary(Msg), is_binary(Expected) ->
     Msg =:= Expected;
-is_panic_reason({panic, Bin}, Expected) when is_binary(Bin), is_binary(Expected) ->
-    Bin =:= Expected;
-is_panic_reason(Bin, Expected) when is_binary(Bin), is_binary(Expected) ->
-    Bin =:= Expected;
 is_panic_reason(_, _) ->
     false.
-
-term_equals(A, B) ->
-    A =:= B.
 
 %% A native map with atom keys, as a foreign producer would build it.
 native_map(Pairs) ->
@@ -137,15 +120,6 @@ native_to_nanoseconds(Value) ->
 
 telemetry_persist() ->
     telemetry:persist().
-
-is_native_integer(Term) ->
-    is_integer(Term).
-
-is_positive_integer(Term) ->
-    is_integer(Term) andalso Term > 0.
-
-is_non_negative_integer(Term) ->
-    is_integer(Term) andalso Term >= 0.
 
 is_native_reference(Term) ->
     is_reference(Term).
