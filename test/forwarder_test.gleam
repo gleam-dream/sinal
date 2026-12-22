@@ -377,15 +377,7 @@ pub fn killed_incarnation_reports_lost_and_resets_counter_test() {
   // never decrements either.
   forwarder.emit(fwd, block_ev, Nil, Nil) |> should.equal(Ok(Nil))
 
-  let monitor = process.monitor(started1.pid)
-  // `actor.start` links the forwarder to this test process; unlink first so
-  // the untrappable kill below only takes down the forwarder.
-  process.unlink(started1.pid)
-  process.kill(started1.pid)
-  let selector =
-    process.new_selector()
-    |> process.select_specific_monitor(monitor, fn(down) { down })
-  let assert Ok(_down) = process.selector_receive(selector, 500)
+  kill_and_wait(started1.pid)
   let dropped_subject = process.new_subject()
   let _dropped_attachment =
     sinal.observe(forwarder.dropped_event(), fn(dropped, _meta) {
@@ -448,13 +440,7 @@ pub fn restart_drains_drop_slot_when_killed_before_report_drops_test() {
   forwarder.emit(fwd, block_ev, Nil, Nil)
   |> should.equal(Error(forwarder.CapacityExceeded))
 
-  let monitor = process.monitor(started1.pid)
-  process.unlink(started1.pid)
-  process.kill(started1.pid)
-  let selector =
-    process.new_selector()
-    |> process.select_specific_monitor(monitor, fn(down) { down })
-  let assert Ok(_down) = process.selector_receive(selector, 500)
+  kill_and_wait(started1.pid)
   let dropped_subject = process.new_subject()
   let _dropped_attachment =
     sinal.observe(forwarder.dropped_event(), fn(dropped, _meta) {
@@ -626,13 +612,7 @@ fn restart_forwarder_a_few_times(
       // before the old name is free); it does not narrow the actual race
       // under test, which is entirely within the new incarnation's own
       // registration-then-initialise window.
-      let monitor = process.monitor(current_pid)
-      process.unlink(current_pid)
-      process.kill(current_pid)
-      let selector =
-        process.new_selector()
-        |> process.select_specific_monitor(monitor, fn(down) { down })
-      let assert Ok(_down) = process.selector_receive(selector, 1000)
+      kill_and_wait(current_pid)
       let assert Ok(started) = spec.start()
       restart_forwarder_a_few_times(spec, started.pid, remaining - 1)
     }
@@ -786,14 +766,10 @@ fn observe_dropped(
 fn name_to_atom(name: process.Name(a)) -> atom.Atom
 
 fn kill_and_wait(pid: process.Pid) -> Nil {
-  let monitor = process.monitor(pid)
+  // `actor.start` links the forwarder to this test process; unlink first so
+  // that the kill only takes down the forwarder.
   process.unlink(pid)
-  process.kill(pid)
-  let selector =
-    process.new_selector()
-    |> process.select_specific_monitor(monitor, fn(down) { down })
-  let assert Ok(_down) = process.selector_receive(selector, 500)
-  Nil
+  native.kill_and_await(pid)
 }
 
 // (h) Sends that find a crashed forwarder down are counted, and the next

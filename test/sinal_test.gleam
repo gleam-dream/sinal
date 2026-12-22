@@ -34,13 +34,13 @@ pub fn primitive_fields_round_trip_and_reject_malformed_native_values_test() {
   fields.decode(int_field, int_map) |> should.equal(Ok(42))
   fields.decode(bool_field, bool_map) |> should.equal(Ok(True))
 
-  fields.decode(string_field, native_map([#(string_key, dynamic.int(7))]))
+  fields.decode(string_field, native.map([#(string_key, dynamic.int(7))]))
   |> should.be_error()
-  fields.decode(int_field, native_map([#(int_key, dynamic.string("7"))]))
+  fields.decode(int_field, native.map([#(int_key, dynamic.string("7"))]))
   |> should.be_error()
-  fields.decode(bool_field, native_map([#(bool_key, dynamic.int(1))]))
+  fields.decode(bool_field, native.map([#(bool_key, dynamic.int(1))]))
   |> should.be_error()
-  fields.decode(int_field, native_map([]))
+  fields.decode(int_field, native.map([]))
   |> should.equal(Error(fields.MissingField("ergonomic_int")))
 }
 
@@ -193,13 +193,13 @@ pub fn record_builder_round_trips_and_rejects_a_duplicate_key_test() {
   let raw = fields.encode(codec, #(1, "one"))
   raw
   |> should.equal(
-    native_map([
+    native.map([
       #("field_a", dynamic.int(1)),
       #("field_b", dynamic.string("one")),
     ]),
   )
   fields.decode(codec, raw) |> should.equal(Ok(#(1, "one")))
-  fields.decode(codec, native_map([#("field_a", dynamic.int(1))]))
+  fields.decode(codec, native.map([#("field_a", dynamic.int(1))]))
   |> should.equal(Error(fields.MissingField("field_b")))
   fields.decode(codec, dynamic.int(3)) |> should.equal(Error(fields.NotAMap))
 
@@ -250,7 +250,7 @@ pub fn a_raising_decoder_does_not_leave_the_process_decoding_test() {
     fields.success(#(attempt, route))
   }
   let raw =
-    native_map([#("attempt", dynamic.int(13)), #("route", dynamic.string("/"))])
+    native.map([#("attempt", dynamic.int(13)), #("route", dynamic.string("/"))])
   panic_message(fn() { fields.decode(codec, raw) })
   |> should.equal(Ok("unlucky"))
   panic_message(fn() {
@@ -263,7 +263,7 @@ pub fn a_raising_decoder_does_not_leave_the_process_decoding_test() {
   ))
   fields.decode(
     codec,
-    native_map([#("attempt", dynamic.int(1)), #("route", dynamic.string("/"))]),
+    native.map([#("attempt", dynamic.int(1)), #("route", dynamic.string("/"))]),
   )
   |> should.equal(Ok(#(1, "/")))
 }
@@ -285,11 +285,11 @@ pub fn record_fields_of_one_type_bind_by_name_in_any_order_test() {
   fields.keys(window) |> should.equal(["end", "start"])
   fields.encode(window, Window(start: 1, end: 2))
   |> should.equal(
-    native_map([#("start", dynamic.int(1)), #("end", dynamic.int(2))]),
+    native.map([#("start", dynamic.int(1)), #("end", dynamic.int(2))]),
   )
   fields.decode(
     window,
-    native_map([#("start", dynamic.int(1)), #("end", dynamic.int(2))]),
+    native.map([#("start", dynamic.int(1)), #("end", dynamic.int(2))]),
   )
   |> should.equal(Ok(Window(start: 1, end: 2)))
   fields.decode(window, fields.encode(window, Window(start: 3, end: 4)))
@@ -346,7 +346,7 @@ pub fn annotation_free_multi_field_record_round_trips_test() {
   let raw = fields.encode(codec, delivery)
   raw
   |> should.equal(
-    native_map([
+    native.map([
       #("route", dynamic.string("/users")),
       #("status", dynamic.int(200)),
       #("method", dynamic.string("post")),
@@ -358,7 +358,7 @@ pub fn annotation_free_multi_field_record_round_trips_test() {
   let noted = Delivery(..delivery, note: Some("slow"))
   fields.decode(codec, fields.encode(codec, noted)) |> should.equal(Ok(noted))
   // The first field that fails, in declaration order, is reported.
-  fields.decode(codec, native_map([#("status", dynamic.int(200))]))
+  fields.decode(codec, native.map([#("status", dynamic.int(200))]))
   |> should.equal(Error(fields.MissingField("route")))
 }
 
@@ -370,7 +370,7 @@ pub fn event_codecs_pin_the_native_maps_without_a_handler_test() {
       delivery_fields(),
     )
   fields.encode(sinal.measurement_fields(event), 42)
-  |> should.equal(native_map([#("duration_ms", dynamic.int(42))]))
+  |> should.equal(native.map([#("duration_ms", dynamic.int(42))]))
   let delivery =
     Delivery(
       route: "/users",
@@ -382,7 +382,7 @@ pub fn event_codecs_pin_the_native_maps_without_a_handler_test() {
     )
   fields.encode(sinal.metadata_fields(event), delivery)
   |> should.equal(
-    native_map([
+    native.map([
       #("route", dynamic.string("/users")),
       #("status", dynamic.int(201)),
       #("method", dynamic.string("get")),
@@ -413,8 +413,8 @@ pub fn event_codecs_pin_the_native_maps_without_a_handler_test() {
 pub fn success_alone_declares_no_keys_test() {
   let codec = fields.success(Get)
   fields.keys(codec) |> should.equal([])
-  fields.encode(codec, Post) |> should.equal(native_map([]))
-  fields.decode(codec, native_map([#("other", dynamic.int(1))]))
+  fields.encode(codec, Post) |> should.equal(native.map([]))
+  fields.decode(codec, native.map([#("other", dynamic.int(1))]))
   |> should.equal(Ok(Get))
   fields.decode(codec, dynamic.int(1)) |> should.equal(Error(fields.NotAMap))
 }
@@ -422,9 +422,9 @@ pub fn success_alone_declares_no_keys_test() {
 pub fn field_keeps_the_decoder_errors_test() {
   let field = fields.field("attempt", dynamic.int, decode.int)
   fields.encode(field, 10)
-  |> should.equal(native_map([#("attempt", dynamic.int(10))]))
+  |> should.equal(native.map([#("attempt", dynamic.int(10))]))
   let assert Error(fields.InvalidField("attempt", [error])) =
-    fields.decode(field, native_map([#("attempt", dynamic.string("x"))]))
+    fields.decode(field, native.map([#("attempt", dynamic.string("x"))]))
   error.expected |> should.equal("Int")
   fields.describe_error(fields.InvalidField("attempt", [error]))
   |> should.equal("invalid value at key attempt: expected Int, found String")
@@ -437,7 +437,7 @@ pub fn float_and_enum_fields_round_trip_test() {
   let ratio = fields.float("ratio")
   fields.decode(ratio, fields.encode(ratio, 0.5)) |> should.equal(Ok(0.5))
   // A native producer may send a whole-number measurement as an integer.
-  fields.decode(ratio, native_map([#("ratio", dynamic.int(2))]))
+  fields.decode(ratio, native.map([#("ratio", dynamic.int(2))]))
   |> should.equal(Ok(2.0))
 
   let method =
@@ -448,17 +448,17 @@ pub fn float_and_enum_fields_round_trip_test() {
       }
     })
   fields.encode(method, Post)
-  |> should.equal(native_map([#("method", dynamic.string("post"))]))
-  fields.decode(method, native_map([#("method", dynamic.string("get"))]))
+  |> should.equal(native.map([#("method", dynamic.string("post"))]))
+  fields.decode(method, native.map([#("method", dynamic.string("get"))]))
   |> should.equal(Ok(Get))
   // An Elixir producer may send the name as an atom.
   fields.decode(
     method,
-    native_map([#("method", ffi.to_dynamic(atom.create("post")))]),
+    native.map([#("method", ffi.to_dynamic(atom.create("post")))]),
   )
   |> should.equal(Ok(Post))
   let assert Error(fields.InvalidField("method", [error])) =
-    fields.decode(method, native_map([#("method", dynamic.string("put"))]))
+    fields.decode(method, native.map([#("method", dynamic.string("put"))]))
   error.expected |> should.equal("one of get, post")
 }
 
@@ -485,7 +485,7 @@ pub fn field_key_definition_bugs_panic_test() {
 
 pub fn empty_fields_rejects_non_map_boundary_test() {
   let empty = fields.empty()
-  fields.decode(empty, native_map([])) |> should.equal(Ok(Nil))
+  fields.decode(empty, native.map([])) |> should.equal(Ok(Nil))
   fields.decode(empty, dynamic.int(42)) |> should.equal(Error(fields.NotAMap))
   fields.decode(empty, dynamic.string("not_a_map"))
   |> should.equal(Error(fields.NotAMap))
@@ -503,14 +503,14 @@ pub fn optional_field_round_trips_and_treats_absence_as_none_test() {
 
   // None encodes by omitting the key entirely, producing an empty map.
   let absent_map = fields.encode(optional_string, None)
-  absent_map |> should.equal(native_map([]))
-  fields.decode(optional_string, native_map([])) |> should.equal(Ok(None))
+  absent_map |> should.equal(native.map([]))
+  fields.decode(optional_string, native.map([])) |> should.equal(Ok(None))
   fields.decode(optional_string, absent_map) |> should.equal(Ok(None))
 
   // A present, non-marker value decodes through `inner` even when it is
   // itself falsy-looking (an empty string), proving decoding is driven by
   // the marker check, not by the decoded value.
-  fields.decode(optional_string, native_map([#(key, dynamic.string(""))]))
+  fields.decode(optional_string, native.map([#(key, dynamic.string(""))]))
   |> should.equal(Ok(Some("")))
 
   // A raw `nil` or `undefined` marker at the key is also None, not a decode
@@ -518,17 +518,17 @@ pub fn optional_field_round_trips_and_treats_absence_as_none_test() {
   // instead of omitting the key.
   fields.decode(
     optional_string,
-    native_map([#(key, ffi.to_dynamic(atom.create("nil")))]),
+    native.map([#(key, ffi.to_dynamic(atom.create("nil")))]),
   )
   |> should.equal(Ok(None))
   fields.decode(
     optional_string,
-    native_map([#(key, ffi.to_dynamic(atom.create("undefined")))]),
+    native.map([#(key, ffi.to_dynamic(atom.create("undefined")))]),
   )
   |> should.equal(Ok(None))
 
   // A present, non-marker value that fails the inner decode still fails.
-  fields.decode(optional_string, native_map([#(key, dynamic.int(1))]))
+  fields.decode(optional_string, native.map([#(key, dynamic.int(1))]))
   |> should.be_error()
 }
 
@@ -635,7 +635,7 @@ pub fn emitted_maps_carry_exactly_the_encoded_keys_test() {
   sinal.emit(ev, 3, None)
   process.receive(raw, 100)
   |> should.equal(
-    Ok(#(native_map([#("count", dynamic.int(3))]), native_map([]))),
+    Ok(#(native.map([#("count", dynamic.int(3))]), native.map([]))),
   )
   let _ = native.detach(listener_id)
 }
@@ -742,22 +742,17 @@ pub fn foreign_raw_emission_with_extra_fields_tolerated_test() {
   let subject = process.new_subject()
   let att = sinal.observe(ev, fn(count, _) { process.send(subject, count) })
 
-  native_emit(
+  native.emit(
     ev_name,
-    native_map([
+    native.map([
       #("target_count", dynamic.int(777)),
       #("unknown_foreign_key", dynamic.string("extra")),
     ]),
-    native_map([]),
+    native.map([]),
   )
 
   process.receive(subject, 100) |> should.equal(Ok(777))
   sinal.detach(att) |> should.equal(Ok(Nil))
-}
-
-pub type CatchOutcome(a) {
-  Returned(value: a)
-  CaughtException(class: String, reason: Dynamic, stacktrace: Dynamic)
 }
 
 pub type TelemetryFailureRecord {
@@ -781,24 +776,11 @@ fn handler_failure_event() -> List(atom.Atom) {
   [atom.create("sinal"), atom.create("handler"), atom.create("failure")]
 }
 
-@external(erlang, "scope_test_ffi", "native_map")
-fn native_map(pairs: List(#(String, Dynamic))) -> Dynamic
-
-@external(erlang, "scope_test_ffi", "native_emit")
-fn native_emit(
-  name: List(String),
-  measurements: Dynamic,
-  metadata: Dynamic,
-) -> Nil
-
 @external(erlang, "scope_test_ffi", "panic_message")
 fn panic_message(work: fn() -> a) -> Result(String, Nil)
 
 @external(erlang, "scope_test_ffi", "span_context_term")
 fn span_context_term(context: span.SpanContext) -> Dynamic
-
-@external(erlang, "scope_test_ffi", "catch_exception")
-fn catch_exception(fun: fn() -> a) -> CatchOutcome(a)
 
 @external(erlang, "scope_test_ffi", "observe_exception")
 fn observe_exception(run: fn() -> a, observer: fn(Dynamic) -> Nil) -> a
@@ -830,13 +812,6 @@ fn telemetry_persist() -> Nil
 @external(erlang, "scope_test_ffi", "is_native_reference")
 fn is_native_reference(term: Dynamic) -> Bool
 
-@external(erlang, "scope_test_ffi", "has_origin_frame")
-fn has_origin_frame(
-  stacktrace: Dynamic,
-  module: String,
-  function: String,
-) -> Bool
-
 const exception_classes = ["error", "exit", "throw"]
 
 /// Raises `reason` with `class`, from `raise_test_<class>`.
@@ -851,17 +826,22 @@ fn raise_as(class: String, reason: String) -> a {
 /// Checks that `caught` is the exception `raise_as` raised, with the frame
 /// that raised it, and returns its stacktrace.
 fn assert_original_exception(
-  caught: CatchOutcome(a),
+  caught: native.Caught(a),
   class: String,
   reason: String,
 ) -> Dynamic {
-  let assert CaughtException(caught_class, caught_reason, stacktrace) = caught
+  let assert native.CaughtException(caught_class, caught_reason, stacktrace) =
+    caught
     as { "expected an exception of class " <> class }
   #(caught_class, caught_reason)
   |> should.equal(#(class, ffi.to_dynamic(reason)))
   #(
     class,
-    has_origin_frame(stacktrace, "scope_test_ffi", "raise_test_" <> class),
+    native.has_origin_frame(
+      stacktrace,
+      "scope_test_ffi",
+      "raise_test_" <> class,
+    ),
   )
   |> should.equal(#(class, True))
   stacktrace
@@ -889,7 +869,7 @@ pub fn scoped_lifetime_exceptional_work_cleanup_and_reraise_test() {
     Ok(Nil)
   }
   let caught =
-    catch_exception(fn() {
+    native.catch_exception(fn() {
       with_handler(ev, handler, fn(_) { Nil }, fn() {
         sinal.emit(ev, Nil, Nil)
         observe_exception(fn() { raise_as(class, reason) }, process.send(
@@ -923,7 +903,7 @@ pub fn scoped_lifetime_cleanup_reporter_failure_does_not_mask_work_exception_tes
     panic as "reporter_panicked"
   }
   let caught =
-    catch_exception(fn() {
+    native.catch_exception(fn() {
       with_handler(ev, handler, on_cleanup_failure, fn() {
         sinal.emit(ev, Nil, Nil)
         observe_exception(fn() { raise_as(class, reason) }, process.send(
@@ -1262,7 +1242,7 @@ pub fn run_span_exception_reraise_and_event_test() {
   list.each(exception_classes, fn(class) {
     let reason = "fatal_span_" <> class
     let caught =
-      catch_exception(fn() {
+      native.catch_exception(fn() {
         span.run(sp, SpanTestStartMetadata("POST", "/fail"), fn() {
           raise_as(class, reason)
         })

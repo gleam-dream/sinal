@@ -5,41 +5,17 @@ import gleam/int
 import gleam/list
 import gleam/string
 import gleeunit/should
+import native
 import sinal
 import sinal/fields
 import sinal/internal/ffi
 import sinal/span
 
-pub type Caught(a) {
-  Returned(a)
-  CaughtException(String, Dynamic, Dynamic)
-}
-
-@external(erlang, "scope_test_ffi", "catch_exception")
-fn catch_exception(work: fn() -> a) -> Caught(a)
-
 @external(erlang, "scope_test_ffi", "raise_test_throw")
 fn raise_test_throw(reason: String) -> a
 
-@external(erlang, "scope_test_ffi", "has_origin_frame")
-fn has_origin_frame(
-  stacktrace: Dynamic,
-  module: String,
-  function: String,
-) -> Bool
-
-@external(erlang, "scope_test_ffi", "native_map")
-fn native_map(pairs: List(#(String, Dynamic))) -> Dynamic
-
 @external(erlang, "scope_test_ffi", "handler_records")
 fn handler_records(name: List(String)) -> List(#(Dynamic, atom.Atom))
-
-@external(erlang, "scope_test_ffi", "native_emit")
-fn native_emit(
-  name: List(String),
-  measurements: Dynamic,
-  metadata: Dynamic,
-) -> Nil
 
 @external(erlang, "scope_test_ffi", "native_to_milliseconds")
 fn native_to_milliseconds(value: Int) -> Int
@@ -123,7 +99,7 @@ pub fn subscription_work_exception_cleans_mixed_handlers_test() {
     sinal.event(["api_control", "throw_2"], fields.string("y"), fields.empty())
   let subject = process.new_subject()
   let caught =
-    catch_exception(fn() {
+    native.catch_exception(fn() {
       sinal.with_subscriptions(
         sinal.subscriptions([
           sinal.subscription(first_event, fn(_, _) {
@@ -141,13 +117,13 @@ pub fn subscription_work_exception_cleans_mixed_handlers_test() {
       )
     })
   case caught {
-    CaughtException(class, reason, stacktrace) -> {
+    native.CaughtException(class, reason, stacktrace) -> {
       class |> should.equal("throw")
       reason |> should.equal(ffi.to_dynamic("mixed_work_throw"))
-      has_origin_frame(stacktrace, "scope_test_ffi", "raise_test_throw")
+      native.has_origin_frame(stacktrace, "scope_test_ffi", "raise_test_throw")
       |> should.equal(True)
     }
-    Returned(_) -> panic as "expected throw"
+    native.Returned(_) -> panic as "expected throw"
   }
   process.receive(subject, 100) |> should.equal(Ok("first"))
   process.receive(subject, 100) |> should.equal(Ok("second"))
@@ -206,13 +182,13 @@ pub fn malformed_native_span_timing_reaches_typed_failure_test() {
         process.send(subject, failure)
       }),
     )
-  native_emit(
+  native.emit(
     sinal.name(events.start),
-    native_map([
+    native.map([
       #("system_time", dynamic.string("bad")),
       #("monotonic_time", dynamic.int(10)),
     ]),
-    native_map([]),
+    native.map([]),
   )
   let assert Ok(failure) = process.receive(subject, 100)
   case failure {

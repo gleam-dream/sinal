@@ -5,13 +5,11 @@ import gleam/dynamic.{type Dynamic}
 import gleam/erlang/process.{type Pid}
 import gleam/list
 import gleeunit/should
+import native
 import sinal
 import sinal/fields
 
 type Supervisor
-
-@external(erlang, "owner_test_ffi", "janitor")
-fn janitor() -> Result(Pid, Nil)
 
 @external(erlang, "owner_test_ffi", "trace_receives")
 fn trace_receives(pid: Pid) -> Nil
@@ -28,9 +26,6 @@ fn suspend_supervisor() -> Supervisor
 @external(erlang, "owner_test_ffi", "resume_supervisor")
 fn resume_supervisor(supervisor: Supervisor) -> Nil
 
-@external(erlang, "owner_test_ffi", "kill_and_await")
-fn kill_and_await(pid: Pid) -> Nil
-
 @external(erlang, "owner_test_ffi", "attach_native")
 fn attach_native(id: String, event: List(Dynamic), target: Pid) -> Nil
 
@@ -40,19 +35,13 @@ fn native_attached(id: String) -> Bool
 @external(erlang, "owner_test_ffi", "detach_native")
 fn detach_native(id: String) -> Nil
 
-@external(erlang, "owner_test_ffi", "suspend")
-fn suspend(pid: Pid) -> Nil
-
-@external(erlang, "owner_test_ffi", "resume")
-fn resume(pid: Pid) -> Nil
-
 @external(erlang, "erlang", "binary_to_atom")
 fn atom(name: String) -> Dynamic
 
 /// Starts tracing what the janitor receives, so that `settle` can wait for
 /// an owner's `DOWN` to reach it. Call it before the owner can exit.
 fn watch_janitor() -> Pid {
-  let assert Ok(pid) = janitor()
+  let assert Ok(pid) = native.janitor()
   trace_receives(pid)
   pid
 }
@@ -64,23 +53,6 @@ fn settle(janitor: Pid, owner: Pid) -> Nil {
   sync(janitor)
 }
 
-/// Spawns a process that attaches `subscription`, reports ready and waits.
-fn owner_of(subscription: sinal.Subscription) -> Pid {
-  let ready = process.new_subject()
-  let owner =
-    process.spawn_unlinked(fn() {
-      let assert Ok(_) = sinal.attach(subscription)
-      process.send(ready, Nil)
-      process.sleep_forever()
-    })
-  let assert Ok(Nil) = process.receive(ready, 1000)
-  owner
-}
-
-fn counting(event: sinal.Event(Int, Nil), seen: process.Subject(Int)) {
-  sinal.subscription(event, fn(n, _) { process.send(seen, n) })
-}
-
 pub fn a_killed_scope_owner_leaves_no_handler_test() {
   let janitor = watch_janitor()
   let event =
@@ -90,7 +62,7 @@ pub fn a_killed_scope_owner_leaves_no_handler_test() {
   let owner =
     process.spawn_unlinked(fn() {
       sinal.with_subscriptions(
-        sinal.subscriptions([counting(event, seen)]),
+        sinal.subscriptions([native.counting(event, seen)]),
         fn() {
           process.send(ready, Nil)
           process.sleep_forever()
@@ -120,7 +92,7 @@ pub fn an_owner_stopped_by_a_linked_exit_leaves_no_handler_test() {
       // The owner does not trap exits, so the abnormal exit of the process
       // it links to terminates it without running any more of its code.
       process.link(peer)
-      let assert Ok(_) = sinal.attach(counting(event, seen))
+      let assert Ok(_) = sinal.attach(native.counting(event, seen))
       process.send(ready, Nil)
       process.sleep_forever()
     })
@@ -158,15 +130,15 @@ pub fn a_restarted_janitor_detaches_handlers_of_owners_that_exited_meanwhile_tes
     sinal.event(["owner_test", "restart"], fields.int("n"), fields.empty())
   let seen_by_dead = process.new_subject()
   let seen_by_live = process.new_subject()
-  let dies_meanwhile = owner_of(counting(event, seen_by_dead))
-  let survives = owner_of(counting(event, seen_by_live))
-  let assert Ok(old_janitor) = janitor()
+  let dies_meanwhile = native.owner_of(native.counting(event, seen_by_dead))
+  let survives = native.owner_of(native.counting(event, seen_by_live))
+  let assert Ok(old_janitor) = native.janitor()
 
   let supervisor = suspend_supervisor()
-  kill_and_await(old_janitor)
-  kill_and_await(dies_meanwhile)
+  native.kill_and_await(old_janitor)
+  native.kill_and_await(dies_meanwhile)
   resume_supervisor(supervisor)
-  let assert Ok(new_janitor) = janitor()
+  let assert Ok(new_janitor) = native.janitor()
   { new_janitor != old_janitor } |> should.be_true
   sync(new_janitor)
 
@@ -187,7 +159,7 @@ pub fn an_owners_exit_leaves_a_reattached_id_of_another_owner_test() {
     sinal.event(["owner_test", "released"], fields.int("n"), fields.empty())
   let seen = process.new_subject()
   let subscription =
-    counting(event, seen) |> sinal.with_id("owner_test_released")
+    native.counting(event, seen) |> sinal.with_id("owner_test_released")
   let ready = process.new_subject()
   let other =
     sinal.event(
@@ -227,7 +199,7 @@ pub fn another_process_can_detach_an_attachment_test() {
   let handed = process.new_subject()
   let _owner =
     process.spawn_unlinked(fn() {
-      let assert Ok(attachment) = sinal.attach(counting(event, seen))
+      let assert Ok(attachment) = sinal.attach(native.counting(event, seen))
       process.send(handed, attachment)
       process.sleep_forever()
     })
@@ -252,12 +224,12 @@ pub fn native_handlers_of_other_libraries_are_left_alone_test() {
       process.sleep_forever()
     })
   let assert Ok(Nil) = process.receive(ready, 1000)
-  let assert Ok(old_janitor) = janitor()
+  let assert Ok(old_janitor) = native.janitor()
   let supervisor = suspend_supervisor()
-  kill_and_await(old_janitor)
-  kill_and_await(attacher)
+  native.kill_and_await(old_janitor)
+  native.kill_and_await(attacher)
   resume_supervisor(supervisor)
-  let assert Ok(new_janitor) = janitor()
+  let assert Ok(new_janitor) = native.janitor()
   sync(new_janitor)
 
   native_attached(id) |> should.be_true
@@ -274,10 +246,10 @@ pub fn a_stable_id_passes_to_the_next_owner_after_its_owner_exits_test() {
     sinal.event(["owner_test", "restarted"], fields.int("n"), fields.empty())
   let seen = process.new_subject()
   let subscription =
-    counting(event, seen) |> sinal.with_id("owner_test_restarted")
-  let old_owner = owner_of(subscription)
+    native.counting(event, seen) |> sinal.with_id("owner_test_restarted")
+  let old_owner = native.owner_of(subscription)
 
-  kill_and_await(old_owner)
+  native.kill_and_await(old_owner)
   let assert Ok(attachment) = sinal.attach(subscription)
   settle(janitor, old_owner)
 
@@ -297,7 +269,7 @@ pub fn an_exited_owner_leaves_a_native_handler_that_reused_its_id_alone_test() {
   let subscription =
     sinal.subscription(event, fn(_, _) { panic as "fails on purpose" })
     |> sinal.with_id(id)
-  let owner = owner_of(subscription)
+  let owner = native.owner_of(subscription)
   sinal.emit(event, 1, Nil)
   native_attached(id) |> should.be_false
 
@@ -316,14 +288,14 @@ pub fn an_attach_does_not_wait_for_a_suspended_janitor_test() {
   let event =
     sinal.event(["owner_test", "slow_janitor"], fields.int("n"), fields.empty())
   let seen = process.new_subject()
-  let assert Ok(janitor) = janitor()
-  suspend(janitor)
-  let owner = owner_of(counting(event, seen))
+  let assert Ok(janitor) = native.janitor()
+  native.suspend(janitor)
+  let owner = native.owner_of(native.counting(event, seen))
   sinal.emit(event, 1, Nil)
   let delivered = process.receive(seen, 0)
   trace_receives(janitor)
-  kill_and_await(owner)
-  resume(janitor)
+  native.kill_and_await(owner)
+  native.resume(janitor)
 
   delivered |> should.equal(Ok(1))
   settle(janitor, owner)
