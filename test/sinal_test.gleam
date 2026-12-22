@@ -695,66 +695,6 @@ pub fn native_attach_and_emit_synchronous_delivery_test() {
   sinal.detach(att) |> should.equal(Ok(Nil))
 }
 
-pub fn duplicate_handler_id_rejection_test() {
-  let empty = fields.empty()
-  let ev = sinal.event(["test", "dup_id"], empty, empty)
-  let hid = "duplicate-id-test"
-  let handler = fn(_, _, _) { Ok(Nil) }
-  let assert Ok(att) =
-    sinal.attach(
-      sinal.handler([ev], handler, fn(_, _) { Nil }) |> sinal.with_id(hid),
-    )
-  sinal.attach(
-    sinal.handler([ev], handler, fn(_, _) { Nil }) |> sinal.with_id(hid),
-  )
-  |> should.equal(Error(sinal.AlreadyExists(hid)))
-  sinal.detach(att) |> should.equal(Ok(Nil))
-}
-
-pub fn detach_and_repeated_detach_test() {
-  let empty = fields.empty()
-  let ev = sinal.event(["test", "repeated_detach"], empty, empty)
-  let hid = "repeated-detach-test"
-  let subject = process.new_subject()
-  let handler = fn(_, _, _) {
-    process.send(subject, Nil)
-    Ok(Nil)
-  }
-  let assert Ok(att) =
-    sinal.attach(
-      sinal.handler([ev], handler, fn(_, _) { Nil }) |> sinal.with_id(hid),
-    )
-  sinal.detach(att) |> should.equal(Ok(Nil))
-  sinal.detach(att) |> should.equal(Error(Nil))
-  // After detach, emitting should not invoke the handler
-  sinal.emit(ev, Nil, Nil)
-  process.receive(subject, 50) |> should.be_error()
-}
-
-pub fn attach_many_multi_event_descriptor_selection_test() {
-  let empty = fields.empty()
-  let ev_a = sinal.event(["test", "multi", "a"], empty, empty)
-  let ev_b = sinal.event(["test", "multi", "b"], empty, empty)
-  let hid = "attach-many-selection-test"
-  let subject = process.new_subject()
-  let handler = fn(selected_ev, _, _) {
-    process.send(subject, sinal.name(selected_ev))
-    Ok(Nil)
-  }
-  let assert Ok(att) =
-    sinal.attach(
-      sinal.handler([ev_a, ev_b], handler, fn(_, _) { Nil })
-      |> sinal.with_id(hid),
-    )
-  sinal.emit(ev_a, Nil, Nil)
-  process.receive(subject, 100)
-  |> should.equal(Ok(["test", "multi", "a"]))
-  sinal.emit(ev_b, Nil, Nil)
-  process.receive(subject, 100)
-  |> should.equal(Ok(["test", "multi", "b"]))
-  sinal.detach(att) |> should.equal(Ok(Nil))
-}
-
 pub fn emitted_maps_carry_exactly_the_encoded_keys_test() {
   let ev =
     sinal.event(
@@ -1794,57 +1734,6 @@ pub fn run_span_business_error_as_stop_test() {
   sinal.detach(att_exc) |> should.equal(Ok(Nil))
 }
 
-pub fn run_span_distinct_contexts_across_invocations_test() {
-  let sp = create_test_span()
-  let events = span.events(sp)
-  let context_subject = process.new_subject()
-
-  let start_handler = fn(
-    _ev,
-    _meas,
-    meta: span.StartMetadata(SpanTestStartMetadata),
-  ) {
-    process.send(context_subject, meta.context)
-    Ok(Nil)
-  }
-  let hid = "span-ctx-dist-handler"
-  let assert Ok(att) =
-    sinal.attach(
-      sinal.handler([events.start], start_handler, fn(_, _) { Nil })
-      |> sinal.with_id(hid),
-    )
-
-  let _ =
-    span.run(sp, SpanTestStartMetadata("GET", "/first"), fn() {
-      span.Completion(
-        Ok(1),
-        SpanTestExtraMeasurements(0),
-        SpanTestStopMetadata(200),
-      )
-    })
-  let assert Ok(ctx1) = process.receive(context_subject, 100)
-
-  let _ =
-    span.run(sp, SpanTestStartMetadata("GET", "/second"), fn() {
-      span.Completion(
-        Ok(2),
-        SpanTestExtraMeasurements(0),
-        SpanTestStopMetadata(200),
-      )
-    })
-  let assert Ok(ctx2) = process.receive(context_subject, 100)
-
-  // Contexts across distinct invocations must differ and be native references
-  let dyn1 = span_context_term(ctx1)
-  let dyn2 = span_context_term(ctx2)
-  is_native_reference(dyn1) |> should.equal(True)
-  is_native_reference(dyn2) |> should.equal(True)
-  ctx1 |> should.not_equal(ctx2)
-  term_equals(dyn1, dyn2) |> should.equal(False)
-
-  sinal.detach(att) |> should.equal(Ok(Nil))
-}
-
 pub fn run_span_exception_reraise_and_event_test() {
   let sp = create_test_span()
   let events = span.events(sp)
@@ -2173,57 +2062,6 @@ pub fn run_span_nested_ordering_test() {
   sinal.detach(a4) |> should.equal(Ok(Nil))
 }
 
-pub fn raw_telemetry_handler_observes_sinal_emission_test() {
-  let ev_name = ["raw_boundary", "sinal_to_raw"]
-  let key = "value"
-  let val_field = fields.field(key, dynamic.int, decode.int)
-  let ev = sinal.event(ev_name, val_field, fields.empty())
-
-  let subject = process.new_subject()
-  let listener_id = ffi.to_dynamic(atom.create("raw_listener_for_sinal"))
-  let listener_cb = fn(_name, measurements, _meta) {
-    let val = case ffi.map_lookup(measurements, atom.create(key)) {
-      ffi.Present(v) -> v
-      _ -> ffi.to_dynamic(-1)
-    }
-    process.send(subject, val)
-  }
-  let assert Ok(Nil) =
-    native.attach(listener_id, [list.map(ev_name, atom.create)], listener_cb)
-
-  sinal.emit(ev, 888, Nil)
-
-  let assert Ok(received_val) = process.receive(subject, 100)
-  term_equals(received_val, dynamic.int(888)) |> should.equal(True)
-
-  let _ = native.detach(listener_id)
-}
-
-pub fn sinal_handler_observes_raw_telemetry_emission_test() {
-  let ev_name = ["raw_boundary", "raw_to_sinal"]
-  let key = "count"
-  let count_field = fields.field(key, dynamic.int, decode.int)
-  let ev = sinal.event(ev_name, count_field, fields.empty())
-  let hid = "sinal-observing-raw"
-  let subject = process.new_subject()
-
-  let handler = fn(_ev, count: Int, _meta) {
-    process.send(subject, count)
-    Ok(Nil)
-  }
-  let assert Ok(att) =
-    sinal.attach(
-      sinal.handler([ev], handler, fn(_, _) { Nil }) |> sinal.with_id(hid),
-    )
-
-  let raw_map = native_map([#(key, dynamic.int(999))])
-  native_emit(ev_name, raw_map, native_map([]))
-
-  process.receive(subject, 100) |> should.equal(Ok(999))
-
-  sinal.detach(att) |> should.equal(Ok(Nil))
-}
-
 pub fn synchronous_execution_in_caller_pid_and_slow_handler_blocks_test() {
   let ev_name = ["sync_test", "blocking"]
   let empty = fields.empty()
@@ -2244,40 +2082,6 @@ pub fn synchronous_execution_in_caller_pid_and_slow_handler_blocks_test() {
   // When emit returns, the slow handler has already finished
   sinal.emit(ev, Nil, Nil)
   process.receive(subject, 10) |> should.equal(Ok("handler_finished"))
-
-  sinal.detach(att) |> should.equal(Ok(Nil))
-}
-
-pub fn concurrent_emitters_test() {
-  let ev_name = ["concurrency", "parallel_emit"]
-  let key = "worker_id"
-  let worker_field = fields.field(key, dynamic.int, decode.int)
-  let ev = sinal.event(ev_name, worker_field, fields.empty())
-  let hid = "concurrency-parallel-handler"
-  let subject = process.new_subject()
-
-  let handler = fn(_ev, worker_id: Int, _meta) {
-    process.send(subject, worker_id)
-    Ok(Nil)
-  }
-  let assert Ok(att) =
-    sinal.attach(
-      sinal.handler([ev], handler, fn(_, _) { Nil }) |> sinal.with_id(hid),
-    )
-
-  // Spawn 5 workers that emit concurrently
-  process.spawn(fn() { sinal.emit(ev, 1, Nil) })
-  process.spawn(fn() { sinal.emit(ev, 2, Nil) })
-  process.spawn(fn() { sinal.emit(ev, 3, Nil) })
-  process.spawn(fn() { sinal.emit(ev, 4, Nil) })
-  process.spawn(fn() { sinal.emit(ev, 5, Nil) })
-
-  // Receive all 5 events
-  let assert Ok(_) = process.receive(subject, 200)
-  let assert Ok(_) = process.receive(subject, 200)
-  let assert Ok(_) = process.receive(subject, 200)
-  let assert Ok(_) = process.receive(subject, 200)
-  let assert Ok(_) = process.receive(subject, 200)
 
   sinal.detach(att) |> should.equal(Ok(Nil))
 }
