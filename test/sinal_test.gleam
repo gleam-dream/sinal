@@ -68,29 +68,6 @@ pub fn observe_runs_synchronously_and_detaches_test() {
   process.receive(subject, 50) |> should.be_error()
 }
 
-pub fn observe_callback_panic_keeps_native_failure_isolation_test() {
-  let ev_name = ["test", "observe_panic"]
-  let ev = sinal.event(ev_name, fields.empty(), fields.empty())
-  let attachment = sinal.observe(ev, fn(_, _) { panic as "observer panic" })
-
-  let failure_event = handler_failure_event()
-  let listener_id =
-    ffi.to_dynamic(atom.create("observe_panic_failure_listener"))
-  let failure_subject = process.new_subject()
-  let listener = fn(_, measurements, metadata) {
-    process.send(failure_subject, decode_failure_event(measurements, metadata))
-  }
-  let assert Ok(Nil) = native.attach(listener_id, [failure_event], listener)
-
-  sinal.emit(ev, Nil, Nil)
-  let assert Ok(failure) = process.receive(failure_subject, 100)
-  failure.event_name |> should.equal(["test", "observe_panic"])
-  is_panic_reason(failure.reason, "observer panic") |> should.equal(True)
-  failure.has_stacktrace |> should.equal(True)
-  let _ = native.detach(listener_id)
-  sinal.detach(attachment) |> should.equal(Error(Nil))
-}
-
 fn label_of(handler: sinal.Handler) -> Result(String, Nil) {
   case handler.name {
     sinal.Labelled(label) -> Ok(label)

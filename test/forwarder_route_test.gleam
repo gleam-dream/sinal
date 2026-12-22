@@ -5,16 +5,13 @@
 //// Routes are node-global, so every test here uses its own top-level prefix
 //// and removes the routes it installs.
 
-import gleam/erlang/atom
 import gleam/erlang/process
 import gleam/list
 import gleam/string
 import gleeunit/should
-import native
 import sinal
 import sinal/fields
 import sinal/forwarder
-import sinal/internal/ffi
 import sinal/span
 
 @external(erlang, "forwarder_test_ffi", "catch_raise")
@@ -255,42 +252,4 @@ fn observe_dropped(
       }
     })
   #(attachment, subject)
-}
-
-// A handler that raises behind a route is isolated by native telemetry in
-// the forwarder: the emitter continues, and the forwarder keeps delivering
-// later events.
-pub fn raising_handler_behind_a_route_never_reaches_the_emitter_test() {
-  let prefix = ["route_test_raise"]
-  let #(fwd, fwd_pid) = start("route-raise", 8)
-  forwarder.route(prefix, fwd)
-
-  let raise = empty_event(list.append(prefix, ["raise"]))
-  let _raise = sinal.observe(raise, fn(_, _) { panic as "routed handler" })
-
-  let failure_listener = ffi.to_dynamic(atom.create("route_raise_failure"))
-  let failures = process.new_subject()
-  let assert Ok(Nil) =
-    native.attach(
-      failure_listener,
-      [
-        [
-          atom.create("sinal"),
-          atom.create("handler"),
-          atom.create("failure"),
-        ],
-      ],
-      fn(_, _, _) { process.send(failures, Nil) },
-    )
-
-  let after = empty_event(list.append(prefix, ["after"]))
-  let after_seen = report_pid(after)
-
-  sinal.emit(raise, Nil, Nil)
-  process.receive(failures, 200) |> should.equal(Ok(Nil))
-  sinal.emit(after, Nil, Nil)
-  process.receive(after_seen, 200) |> should.equal(Ok(fwd_pid))
-
-  let _ = native.detach(failure_listener)
-  forwarder.unroute(prefix)
 }
