@@ -115,6 +115,7 @@ fn bench_single_handler() {
     fn(i) { sinal.emit(ev, i, Nil) },
   )
   let _ = sinal.detach(att)
+  Nil
 }
 
 fn bench_codec() {
