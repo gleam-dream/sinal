@@ -217,9 +217,10 @@ pub fn native_handlers_of_other_libraries_are_left_alone_test() {
     sinal.event(["owner_test", "native"], fields.int("n"), fields.empty())
   let id = "owner_test_native"
   let ready = process.new_subject()
+  let receiver = process.self()
   let attacher =
     process.spawn_unlinked(fn() {
-      attach_native(id, [atom("owner_test"), atom("native")], process.self())
+      attach_native(id, [atom("owner_test"), atom("native")], receiver)
       process.send(ready, Nil)
       process.sleep_forever()
     })
@@ -232,9 +233,12 @@ pub fn native_handlers_of_other_libraries_are_left_alone_test() {
   let assert Ok(new_janitor) = native.janitor()
   sync(new_janitor)
 
-  native_attached(id) |> should.be_true
+  sinal.emit(event, 1, Nil)
+  process.new_selector()
+  |> process.select_record(atom("native_event"), 1, fn(_) { Nil })
+  |> process.selector_receive(0)
+  |> should.equal(Ok(Nil))
   detach_native(id)
-  let _ = event
 }
 
 // A supervisor restarts a process that attaches under a stable id. The
