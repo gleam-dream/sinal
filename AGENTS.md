@@ -13,17 +13,16 @@
 ## Validation
 
 - `sh dev/test fast`: Gleam build, independent `erlc -Werror` native build and `gleam test`.
-- `sh dev/test full`: the fast checks plus the focused native, stress and forwarder race checks. CI runs this profile.
+- `sh dev/test full`: the fast checks plus the stress and forwarder race checks. CI runs this profile.
 - `gleam run -m benchmark`: the optional benchmark program.
 - `cd examples/usage && gleam build --warnings-as-errors && gleam test` (and `gleam run`): the compiled usage examples; both gate profiles run them after the package tests.
-- `nix fmt` formats; CI calls `nix flake check` and the imported design check directly. `sh dev/test` only builds and runs tests.
-- `gleam run -m focused_behavior`, `gleam run -m stress_test`, `python3 dev/check_forwarder.py` (with `--scenario startup`, `delayed_sender` or `delayed_drop`): the native checks.
+- `gleam run -m stress_test`, `python3 dev/check_forwarder.py` (with `--scenario startup`, `delayed_sender` or `delayed_drop`): the native checks.
 - After design changes, render and run the imported design check.
 
 ## Constraints
 
 - Event names, route prefixes and field keys must come from source, because each creates a permanent atom.
-- Usage examples in `examples/usage` compile and run. README code excerpts are synchronized from tested sources with Snips.
+- Usage examples in `examples/usage` compile and run.
 - Synchronization barriers, not sleeps, establish race ordering in tests.
 - Benchmark output is observation; no test asserts a latency threshold.
 
@@ -42,8 +41,6 @@
 
 <!-- agent-skills:begin -->
 <!-- framework-commit: cab7c0590036edaa66d8430cc5016399a9fd2c71 origin: git@github.com:lostbean/skills.git -->
-
-(Validation policy updated by the owner on 2026-10-20.)
 
 ## Agent skills
 

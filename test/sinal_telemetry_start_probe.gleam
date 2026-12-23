@@ -14,7 +14,6 @@ fn stop_telemetry() -> Nil
 pub type Report {
   Report(
     running_at_start: Bool,
-    emit_without_telemetry: Bool,
     observed: Result(Int, Nil),
     running_after_observe: Bool,
     detach_after_stop: Result(Nil, Nil),
@@ -30,7 +29,6 @@ pub fn run() -> Report {
 
   // Without the application, an emit reaches no handler and does not crash.
   sinal.emit(event, 0, Nil)
-  let emit_without_telemetry = True
 
   // `observe` starts the application instead of exiting with `noproc`.
   let seen = process.new_subject()
@@ -62,7 +60,6 @@ pub fn run() -> Report {
 
   Report(
     running_at_start:,
-    emit_without_telemetry:,
     observed:,
     running_after_observe:,
     detach_after_stop:,

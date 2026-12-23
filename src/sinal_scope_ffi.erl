@@ -3,15 +3,9 @@
 -export([
     with_subscription_scope/3,
     cleanup_subscriptions/1,
-    acquire_subscription/1,
+    capture_work/1,
     cleanup_and_reraise/3
 ]).
-
-acquire_subscription(Acquire) ->
-    case capture_work(Acquire) of
-        {returned, Result} -> {acquired, Result};
-        {raised, Exception} -> {acquisition_raised, Exception}
-    end.
 
 cleanup_and_reraise(Cleanups, OnCleanupFailure, Exception) ->
     Failures = cleanup_subscriptions(Cleanups),
@@ -23,9 +17,7 @@ with_subscription_scope(Work, Cleanups, OnCleanupFailure) ->
         {returned, WorkResult} ->
             {subscription_completion, WorkResult, cleanup_subscriptions(Cleanups)};
         {raised, WorkException} ->
-            Failures = cleanup_subscriptions(Cleanups),
-            lists:foreach(fun(Failure) -> safely_notify(OnCleanupFailure, Failure) end, Failures),
-            reraise(WorkException)
+            cleanup_and_reraise(Cleanups, OnCleanupFailure, WorkException)
     end.
 
 %% Runs every cleanup, newest first, and returns the failures in that

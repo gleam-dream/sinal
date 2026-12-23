@@ -1,4 +1,4 @@
-//// A fallible handler with a typed failure observer, a label and a stable id.
+//// A fallible handler with a typed failure observer and a stable id.
 
 import sinal
 import usage/records.{type HttpMeasurements, type HttpMetadata}

@@ -34,13 +34,13 @@ pub fn primitive_fields_round_trip_and_reject_malformed_native_values_test() {
   fields.decode(int_field, int_map) |> should.equal(Ok(42))
   fields.decode(bool_field, bool_map) |> should.equal(Ok(True))
 
-  fields.decode(string_field, native_map([#(string_key, dynamic.int(7))]))
+  fields.decode(string_field, native.map([#(string_key, dynamic.int(7))]))
   |> should.be_error()
-  fields.decode(int_field, native_map([#(int_key, dynamic.string("7"))]))
+  fields.decode(int_field, native.map([#(int_key, dynamic.string("7"))]))
   |> should.be_error()
-  fields.decode(bool_field, native_map([#(bool_key, dynamic.int(1))]))
+  fields.decode(bool_field, native.map([#(bool_key, dynamic.int(1))]))
   |> should.be_error()
-  fields.decode(int_field, native_map([]))
+  fields.decode(int_field, native.map([]))
   |> should.equal(Error(fields.MissingField("ergonomic_int")))
 }
 
@@ -58,66 +58,14 @@ pub fn observe_runs_synchronously_and_detaches_test() {
       process.send(subject, #(count, name, process.self()))
     })
 
+  // The message is already in the mailbox when `emit` returns, so the
+  // handler finished first.
   sinal.emit(ev, 3, "Ada")
-  process.receive(subject, 100) |> should.equal(Ok(#(3, "Ada", caller)))
+  process.receive(subject, 0) |> should.equal(Ok(#(3, "Ada", caller)))
 
   sinal.detach(attachment) |> should.equal(Ok(Nil))
   sinal.emit(ev, 4, "Lin")
   process.receive(subject, 50) |> should.be_error()
-}
-
-pub fn observe_malformed_native_map_skips_one_invocation_test() {
-  let key = "count"
-  let ev_name = ["test", "observe_malformed"]
-  let ev = sinal.event(ev_name, fields.int(key), fields.empty())
-  let subject = process.new_subject()
-  let attachment =
-    sinal.observe(ev, fn(_count, _metadata) { process.send(subject, Nil) })
-
-  let failure_event = handler_failure_event()
-  let listener_id =
-    ffi.to_dynamic(atom.create("observe_malformed_failure_listener"))
-  let failure_subject = process.new_subject()
-  let listener = fn(_, measurements, metadata) {
-    process.send(failure_subject, decode_failure_event(measurements, metadata))
-  }
-  let assert Ok(Nil) = native.attach(listener_id, [failure_event], listener)
-
-  native_emit(
-    ev_name,
-    native_map([#(key, dynamic.string("bad"))]),
-    native_map([]),
-  )
-  process.receive(subject, 50) |> should.be_error()
-  // The skipped invocation is not a handler failure.
-  process.receive(failure_subject, 50) |> should.be_error()
-  native_emit(ev_name, native_map([#(key, dynamic.int(1))]), native_map([]))
-  process.receive(subject, 100) |> should.equal(Ok(Nil))
-  let _ = native.detach(listener_id)
-  sinal.detach(attachment) |> should.equal(Ok(Nil))
-}
-
-pub fn observe_callback_panic_keeps_native_failure_isolation_test() {
-  let ev_name = ["test", "observe_panic"]
-  let ev = sinal.event(ev_name, fields.empty(), fields.empty())
-  let attachment = sinal.observe(ev, fn(_, _) { panic as "observer panic" })
-
-  let failure_event = handler_failure_event()
-  let listener_id =
-    ffi.to_dynamic(atom.create("observe_panic_failure_listener"))
-  let failure_subject = process.new_subject()
-  let listener = fn(_, measurements, metadata) {
-    process.send(failure_subject, decode_failure_event(measurements, metadata))
-  }
-  let assert Ok(Nil) = native.attach(listener_id, [failure_event], listener)
-
-  sinal.emit(ev, Nil, Nil)
-  let assert Ok(failure) = process.receive(failure_subject, 100)
-  failure.event_name |> should.equal(["test", "observe_panic"])
-  is_panic_reason(failure.reason, "observer panic") |> should.equal(True)
-  failure.has_stacktrace |> should.equal(True)
-  let _ = native.detach(listener_id)
-  sinal.detach(attachment) |> should.equal(Error(Nil))
 }
 
 fn label_of(handler: sinal.Handler) -> Result(String, Nil) {
@@ -245,13 +193,13 @@ pub fn record_builder_round_trips_and_rejects_a_duplicate_key_test() {
   let raw = fields.encode(codec, #(1, "one"))
   raw
   |> should.equal(
-    native_map([
+    native.map([
       #("field_a", dynamic.int(1)),
       #("field_b", dynamic.string("one")),
     ]),
   )
   fields.decode(codec, raw) |> should.equal(Ok(#(1, "one")))
-  fields.decode(codec, native_map([#("field_a", dynamic.int(1))]))
+  fields.decode(codec, native.map([#("field_a", dynamic.int(1))]))
   |> should.equal(Error(fields.MissingField("field_b")))
   fields.decode(codec, dynamic.int(3)) |> should.equal(Error(fields.NotAMap))
 
@@ -302,7 +250,7 @@ pub fn a_raising_decoder_does_not_leave_the_process_decoding_test() {
     fields.success(#(attempt, route))
   }
   let raw =
-    native_map([#("attempt", dynamic.int(13)), #("route", dynamic.string("/"))])
+    native.map([#("attempt", dynamic.int(13)), #("route", dynamic.string("/"))])
   panic_message(fn() { fields.decode(codec, raw) })
   |> should.equal(Ok("unlucky"))
   panic_message(fn() {
@@ -315,7 +263,7 @@ pub fn a_raising_decoder_does_not_leave_the_process_decoding_test() {
   ))
   fields.decode(
     codec,
-    native_map([#("attempt", dynamic.int(1)), #("route", dynamic.string("/"))]),
+    native.map([#("attempt", dynamic.int(1)), #("route", dynamic.string("/"))]),
   )
   |> should.equal(Ok(#(1, "/")))
 }
@@ -337,11 +285,11 @@ pub fn record_fields_of_one_type_bind_by_name_in_any_order_test() {
   fields.keys(window) |> should.equal(["end", "start"])
   fields.encode(window, Window(start: 1, end: 2))
   |> should.equal(
-    native_map([#("start", dynamic.int(1)), #("end", dynamic.int(2))]),
+    native.map([#("start", dynamic.int(1)), #("end", dynamic.int(2))]),
   )
   fields.decode(
     window,
-    native_map([#("start", dynamic.int(1)), #("end", dynamic.int(2))]),
+    native.map([#("start", dynamic.int(1)), #("end", dynamic.int(2))]),
   )
   |> should.equal(Ok(Window(start: 1, end: 2)))
   fields.decode(window, fields.encode(window, Window(start: 3, end: 4)))
@@ -398,7 +346,7 @@ pub fn annotation_free_multi_field_record_round_trips_test() {
   let raw = fields.encode(codec, delivery)
   raw
   |> should.equal(
-    native_map([
+    native.map([
       #("route", dynamic.string("/users")),
       #("status", dynamic.int(200)),
       #("method", dynamic.string("post")),
@@ -410,7 +358,7 @@ pub fn annotation_free_multi_field_record_round_trips_test() {
   let noted = Delivery(..delivery, note: Some("slow"))
   fields.decode(codec, fields.encode(codec, noted)) |> should.equal(Ok(noted))
   // The first field that fails, in declaration order, is reported.
-  fields.decode(codec, native_map([#("status", dynamic.int(200))]))
+  fields.decode(codec, native.map([#("status", dynamic.int(200))]))
   |> should.equal(Error(fields.MissingField("route")))
 }
 
@@ -422,7 +370,7 @@ pub fn event_codecs_pin_the_native_maps_without_a_handler_test() {
       delivery_fields(),
     )
   fields.encode(sinal.measurement_fields(event), 42)
-  |> should.equal(native_map([#("duration_ms", dynamic.int(42))]))
+  |> should.equal(native.map([#("duration_ms", dynamic.int(42))]))
   let delivery =
     Delivery(
       route: "/users",
@@ -434,7 +382,7 @@ pub fn event_codecs_pin_the_native_maps_without_a_handler_test() {
     )
   fields.encode(sinal.metadata_fields(event), delivery)
   |> should.equal(
-    native_map([
+    native.map([
       #("route", dynamic.string("/users")),
       #("status", dynamic.int(201)),
       #("method", dynamic.string("get")),
@@ -465,8 +413,8 @@ pub fn event_codecs_pin_the_native_maps_without_a_handler_test() {
 pub fn success_alone_declares_no_keys_test() {
   let codec = fields.success(Get)
   fields.keys(codec) |> should.equal([])
-  fields.encode(codec, Post) |> should.equal(native_map([]))
-  fields.decode(codec, native_map([#("other", dynamic.int(1))]))
+  fields.encode(codec, Post) |> should.equal(native.map([]))
+  fields.decode(codec, native.map([#("other", dynamic.int(1))]))
   |> should.equal(Ok(Get))
   fields.decode(codec, dynamic.int(1)) |> should.equal(Error(fields.NotAMap))
 }
@@ -474,9 +422,9 @@ pub fn success_alone_declares_no_keys_test() {
 pub fn field_keeps_the_decoder_errors_test() {
   let field = fields.field("attempt", dynamic.int, decode.int)
   fields.encode(field, 10)
-  |> should.equal(native_map([#("attempt", dynamic.int(10))]))
+  |> should.equal(native.map([#("attempt", dynamic.int(10))]))
   let assert Error(fields.InvalidField("attempt", [error])) =
-    fields.decode(field, native_map([#("attempt", dynamic.string("x"))]))
+    fields.decode(field, native.map([#("attempt", dynamic.string("x"))]))
   error.expected |> should.equal("Int")
   fields.describe_error(fields.InvalidField("attempt", [error]))
   |> should.equal("invalid value at key attempt: expected Int, found String")
@@ -489,7 +437,7 @@ pub fn float_and_enum_fields_round_trip_test() {
   let ratio = fields.float("ratio")
   fields.decode(ratio, fields.encode(ratio, 0.5)) |> should.equal(Ok(0.5))
   // A native producer may send a whole-number measurement as an integer.
-  fields.decode(ratio, native_map([#("ratio", dynamic.int(2))]))
+  fields.decode(ratio, native.map([#("ratio", dynamic.int(2))]))
   |> should.equal(Ok(2.0))
 
   let method =
@@ -500,17 +448,17 @@ pub fn float_and_enum_fields_round_trip_test() {
       }
     })
   fields.encode(method, Post)
-  |> should.equal(native_map([#("method", dynamic.string("post"))]))
-  fields.decode(method, native_map([#("method", dynamic.string("get"))]))
+  |> should.equal(native.map([#("method", dynamic.string("post"))]))
+  fields.decode(method, native.map([#("method", dynamic.string("get"))]))
   |> should.equal(Ok(Get))
   // An Elixir producer may send the name as an atom.
   fields.decode(
     method,
-    native_map([#("method", ffi.to_dynamic(atom.create("post")))]),
+    native.map([#("method", ffi.to_dynamic(atom.create("post")))]),
   )
   |> should.equal(Ok(Post))
   let assert Error(fields.InvalidField("method", [error])) =
-    fields.decode(method, native_map([#("method", dynamic.string("put"))]))
+    fields.decode(method, native.map([#("method", dynamic.string("put"))]))
   error.expected |> should.equal("one of get, post")
 }
 
@@ -537,7 +485,7 @@ pub fn field_key_definition_bugs_panic_test() {
 
 pub fn empty_fields_rejects_non_map_boundary_test() {
   let empty = fields.empty()
-  fields.decode(empty, native_map([])) |> should.equal(Ok(Nil))
+  fields.decode(empty, native.map([])) |> should.equal(Ok(Nil))
   fields.decode(empty, dynamic.int(42)) |> should.equal(Error(fields.NotAMap))
   fields.decode(empty, dynamic.string("not_a_map"))
   |> should.equal(Error(fields.NotAMap))
@@ -555,14 +503,14 @@ pub fn optional_field_round_trips_and_treats_absence_as_none_test() {
 
   // None encodes by omitting the key entirely, producing an empty map.
   let absent_map = fields.encode(optional_string, None)
-  absent_map |> should.equal(native_map([]))
-  fields.decode(optional_string, native_map([])) |> should.equal(Ok(None))
+  absent_map |> should.equal(native.map([]))
+  fields.decode(optional_string, native.map([])) |> should.equal(Ok(None))
   fields.decode(optional_string, absent_map) |> should.equal(Ok(None))
 
   // A present, non-marker value decodes through `inner` even when it is
   // itself falsy-looking (an empty string), proving decoding is driven by
   // the marker check, not by the decoded value.
-  fields.decode(optional_string, native_map([#(key, dynamic.string(""))]))
+  fields.decode(optional_string, native.map([#(key, dynamic.string(""))]))
   |> should.equal(Ok(Some("")))
 
   // A raw `nil` or `undefined` marker at the key is also None, not a decode
@@ -570,17 +518,17 @@ pub fn optional_field_round_trips_and_treats_absence_as_none_test() {
   // instead of omitting the key.
   fields.decode(
     optional_string,
-    native_map([#(key, ffi.to_dynamic(atom.create("nil")))]),
+    native.map([#(key, ffi.to_dynamic(atom.create("nil")))]),
   )
   |> should.equal(Ok(None))
   fields.decode(
     optional_string,
-    native_map([#(key, ffi.to_dynamic(atom.create("undefined")))]),
+    native.map([#(key, ffi.to_dynamic(atom.create("undefined")))]),
   )
   |> should.equal(Ok(None))
 
   // A present, non-marker value that fails the inner decode still fails.
-  fields.decode(optional_string, native_map([#(key, dynamic.int(1))]))
+  fields.decode(optional_string, native.map([#(key, dynamic.int(1))]))
   |> should.be_error()
 }
 
@@ -667,94 +615,6 @@ pub fn span_reserved_field_rejection_test() {
   ))
 }
 
-pub fn native_attach_and_emit_synchronous_delivery_test() {
-  let key_count = "delivery_count"
-  let key_user = "delivery_user"
-  let field_count = fields.field(key_count, dynamic.int, decode.int)
-  let field_user = fields.field(key_user, dynamic.string, decode.string)
-  let ev = sinal.event(["test", "sync", "delivery"], field_count, field_user)
-  let hid = "sync-delivery-handler"
-  let parent = process.self()
-  let subject = process.new_subject()
-  let handler = fn(selected_ev, count: Int, user: String) {
-    let calling_pid = process.self()
-    process.send(subject, #(sinal.name(selected_ev), count, user, calling_pid))
-    Ok(Nil)
-  }
-  let assert Ok(att) =
-    sinal.attach(
-      sinal.handler([ev], handler, fn(_, _) { Nil }) |> sinal.with_id(hid),
-    )
-  sinal.emit(ev, 100, "bob")
-  let assert Ok(#(ev_name, count, user, calling_pid)) =
-    process.receive(subject, 100)
-  ev_name |> should.equal(["test", "sync", "delivery"])
-  count |> should.equal(100)
-  user |> should.equal("bob")
-  calling_pid |> should.equal(parent)
-  sinal.detach(att) |> should.equal(Ok(Nil))
-}
-
-pub fn duplicate_handler_id_rejection_test() {
-  let empty = fields.empty()
-  let ev = sinal.event(["test", "dup_id"], empty, empty)
-  let hid = "duplicate-id-test"
-  let handler = fn(_, _, _) { Ok(Nil) }
-  let assert Ok(att) =
-    sinal.attach(
-      sinal.handler([ev], handler, fn(_, _) { Nil }) |> sinal.with_id(hid),
-    )
-  sinal.attach(
-    sinal.handler([ev], handler, fn(_, _) { Nil }) |> sinal.with_id(hid),
-  )
-  |> should.equal(Error(sinal.AlreadyExists(hid)))
-  sinal.detach(att) |> should.equal(Ok(Nil))
-}
-
-pub fn detach_and_repeated_detach_test() {
-  let empty = fields.empty()
-  let ev = sinal.event(["test", "repeated_detach"], empty, empty)
-  let hid = "repeated-detach-test"
-  let subject = process.new_subject()
-  let handler = fn(_, _, _) {
-    process.send(subject, Nil)
-    Ok(Nil)
-  }
-  let assert Ok(att) =
-    sinal.attach(
-      sinal.handler([ev], handler, fn(_, _) { Nil }) |> sinal.with_id(hid),
-    )
-  sinal.detach(att) |> should.equal(Ok(Nil))
-  sinal.detach(att) |> should.equal(Error(Nil))
-  // After detach, emitting should not invoke the handler
-  sinal.emit(ev, Nil, Nil)
-  process.receive(subject, 50) |> should.be_error()
-}
-
-pub fn attach_many_multi_event_descriptor_selection_test() {
-  let empty = fields.empty()
-  let ev_a = sinal.event(["test", "multi", "a"], empty, empty)
-  let ev_b = sinal.event(["test", "multi", "b"], empty, empty)
-  let hid = "attach-many-selection-test"
-  let subject = process.new_subject()
-  let handler = fn(selected_ev, _, _) {
-    process.send(subject, sinal.name(selected_ev))
-    Ok(Nil)
-  }
-  let assert Ok(att) =
-    sinal.attach(
-      sinal.handler([ev_a, ev_b], handler, fn(_, _) { Nil })
-      |> sinal.with_id(hid),
-    )
-  sinal.emit(ev_a, Nil, Nil)
-  process.receive(subject, 100)
-  |> should.equal(Ok(["test", "multi", "a"]))
-  sinal.emit(ev_b, Nil, Nil)
-  process.receive(subject, 100)
-  |> should.equal(Ok(["test", "multi", "b"]))
-  sinal.detach(att) |> should.equal(Ok(Nil))
-}
-
 pub fn emitted_maps_carry_exactly_the_encoded_keys_test() {
   let ev =
     sinal.event(
@@ -775,114 +635,9 @@ pub fn emitted_maps_carry_exactly_the_encoded_keys_test() {
   sinal.emit(ev, 3, None)
   process.receive(raw, 100)
   |> should.equal(
-    Ok(#(native_map([#("count", dynamic.int(3))]), native_map([]))),
+    Ok(#(native.map([#("count", dynamic.int(3))]), native.map([]))),
   )
   let _ = native.detach(listener_id)
-}
-
-pub fn malformed_measurements_invokes_failure_observer_and_keeps_handler_test() {
-  let key = "int_field"
-  let int_field = fields.field(key, dynamic.int, decode.int)
-  let ev_name = ["test", "malformed_meas"]
-  let ev = sinal.event(ev_name, int_field, fields.empty())
-  let hid = "malformed-meas-handler"
-  let failure_subject = process.new_subject()
-  let on_failure = fn(selected_ev, failure) {
-    process.send(failure_subject, #(sinal.name(selected_ev), failure))
-  }
-  let runs = process.new_subject()
-  let handler = fn(_, _, _) {
-    process.send(runs, Nil)
-    Ok(Nil)
-  }
-  let assert Ok(att) =
-    sinal.attach(sinal.handler([ev], handler, on_failure) |> sinal.with_id(hid))
-
-  // Listen for Sinal's [sinal, handler, failure]
-  let failure_event = handler_failure_event()
-  let listener_id =
-    ffi.to_dynamic(atom.create("telemetry_failure_listener_meas"))
-  let telemetry_failure_subject = process.new_subject()
-  let listener_cb = fn(ev_name, measurements, metadata) {
-    let rec = decode_failure_event(measurements, metadata)
-    process.send(telemetry_failure_subject, #(ev_name, rec))
-  }
-  let assert Ok(Nil) = native.attach(listener_id, [failure_event], listener_cb)
-
-  // Emit raw foreign event with bad measurement (string instead of int)
-  let bad_measurements = native_map([#(key, dynamic.string("not_an_int"))])
-  native_emit(ev_name, bad_measurements, native_map([]))
-
-  // on_failure called with MalformedMeasurements
-  let assert Ok(#(ev_label, failure)) = process.receive(failure_subject, 100)
-  ev_label |> should.equal(["test", "malformed_meas"])
-  case failure {
-    sinal.MalformedMeasurements(_) -> Nil
-    _ -> panic as "expected MalformedMeasurements"
-  }
-
-  // Sinal saw no failing handler, so it removed nothing.
-  process.receive(telemetry_failure_subject, 50) |> should.be_error()
-  let _ = native.detach(listener_id)
-
-  // The handler stays attached and runs on the next well-formed event.
-  native_emit(ev_name, native_map([#(key, dynamic.int(7))]), native_map([]))
-  process.receive(runs, 100) |> should.equal(Ok(Nil))
-  sinal.detach(att) |> should.equal(Ok(Nil))
-}
-
-pub fn malformed_metadata_invokes_failure_observer_and_keeps_handler_test() {
-  let key = "str_meta"
-  let str_field = fields.field(key, dynamic.string, decode.string)
-  let ev_name = ["test", "malformed_meta"]
-  let ev = sinal.event(ev_name, fields.empty(), str_field)
-  let hid = "malformed-meta-handler"
-  let failure_subject = process.new_subject()
-  let on_failure = fn(selected_ev, failure) {
-    process.send(failure_subject, #(sinal.name(selected_ev), failure))
-  }
-  let runs = process.new_subject()
-  let handler = fn(_, _, _) {
-    process.send(runs, Nil)
-    Ok(Nil)
-  }
-  let assert Ok(att) =
-    sinal.attach(sinal.handler([ev], handler, on_failure) |> sinal.with_id(hid))
-
-  // Listen for Sinal's [sinal, handler, failure]
-  let failure_event = handler_failure_event()
-  let listener_id =
-    ffi.to_dynamic(atom.create("telemetry_failure_listener_meta"))
-  let telemetry_failure_subject = process.new_subject()
-  let listener_cb = fn(ev_name, measurements, metadata) {
-    let rec = decode_failure_event(measurements, metadata)
-    process.send(telemetry_failure_subject, #(ev_name, rec))
-  }
-  let assert Ok(Nil) = native.attach(listener_id, [failure_event], listener_cb)
-
-  // Emit raw foreign event with bad metadata (int instead of string)
-  let bad_metadata = native_map([#(key, dynamic.int(999))])
-  native_emit(ev_name, native_map([]), bad_metadata)
-
-  let assert Ok(#(ev_label, failure)) = process.receive(failure_subject, 100)
-  ev_label |> should.equal(["test", "malformed_meta"])
-  case failure {
-    sinal.MalformedMetadata(_) -> Nil
-    _ -> panic as "expected MalformedMetadata"
-  }
-
-  // Sinal saw no failing handler, so it removed nothing.
-  process.receive(telemetry_failure_subject, 50) |> should.be_error()
-  let _ = native.detach(listener_id)
-
-  // The handler stays attached and runs on the next well-formed event.
-  native_emit(
-    ev_name,
-    native_map([]),
-    native_map([#(key, dynamic.string("ok"))]),
-  )
-  process.receive(runs, 100) |> should.equal(Ok(Nil))
-  sinal.detach(att) |> should.equal(Ok(Nil))
 }
 
 pub fn handler_returned_error_invokes_failure_observer_and_removes_handler_test() {
@@ -924,9 +679,9 @@ pub fn handler_returned_error_invokes_failure_observer_and_removes_handler_test(
   is_callback_failure_reason(rec.reason, "handler_returned_error")
   |> should.equal(True)
   rec.has_stacktrace |> should.equal(True)
-  term_equals(rec.handler_id, ffi.to_dynamic(hid)) |> should.equal(True)
+  rec.handler_id |> should.equal(ffi.to_dynamic(hid))
   // Sinal reports no handler configuration.
-  term_equals(rec.handler_config, ffi.to_dynamic(Nil)) |> should.equal(True)
+  rec.handler_config |> should.equal(ffi.to_dynamic(Nil))
   let _ = native.detach(listener_id)
 
   sinal.detach(att) |> should.equal(Error(Nil))
@@ -972,9 +727,9 @@ pub fn unexpected_callback_crash_not_converted_to_typed_error_test() {
   rec.kind |> should.equal("error")
   is_panic_reason(rec.reason, "unexpected crash") |> should.equal(True)
   rec.has_stacktrace |> should.equal(True)
-  term_equals(rec.handler_id, ffi.to_dynamic(hid)) |> should.equal(True)
+  rec.handler_id |> should.equal(ffi.to_dynamic(hid))
   // Sinal reports no handler configuration.
-  term_equals(rec.handler_config, ffi.to_dynamic(Nil)) |> should.equal(True)
+  rec.handler_config |> should.equal(ffi.to_dynamic(Nil))
   let _ = native.detach(listener_id)
 
   // Handler was removed
@@ -987,29 +742,22 @@ pub fn foreign_raw_emission_with_extra_fields_tolerated_test() {
   let subject = process.new_subject()
   let att = sinal.observe(ev, fn(count, _) { process.send(subject, count) })
 
-  native_emit(
+  native.emit(
     ev_name,
-    native_map([
+    native.map([
       #("target_count", dynamic.int(777)),
       #("unknown_foreign_key", dynamic.string("extra")),
     ]),
-    native_map([]),
+    native.map([]),
   )
 
   process.receive(subject, 100) |> should.equal(Ok(777))
   sinal.detach(att) |> should.equal(Ok(Nil))
 }
 
-pub type CatchOutcome(a) {
-  Returned(value: a)
-  CaughtException(class: String, reason: Dynamic, stacktrace: Dynamic)
-}
-
 pub type TelemetryFailureRecord {
   TelemetryFailureRecord(
     has_valid_times: Bool,
-    monotonic_time: Int,
-    system_time: Int,
     event_name: List(String),
     handler_id: Dynamic,
     handler_config: Dynamic,
@@ -1028,24 +776,11 @@ fn handler_failure_event() -> List(atom.Atom) {
   [atom.create("sinal"), atom.create("handler"), atom.create("failure")]
 }
 
-@external(erlang, "scope_test_ffi", "native_map")
-fn native_map(pairs: List(#(String, Dynamic))) -> Dynamic
-
-@external(erlang, "scope_test_ffi", "native_emit")
-fn native_emit(
-  name: List(String),
-  measurements: Dynamic,
-  metadata: Dynamic,
-) -> Nil
-
 @external(erlang, "scope_test_ffi", "panic_message")
 fn panic_message(work: fn() -> a) -> Result(String, Nil)
 
 @external(erlang, "scope_test_ffi", "span_context_term")
 fn span_context_term(context: span.SpanContext) -> Dynamic
-
-@external(erlang, "scope_test_ffi", "catch_exception")
-fn catch_exception(fun: fn() -> a) -> CatchOutcome(a)
 
 @external(erlang, "scope_test_ffi", "observe_exception")
 fn observe_exception(run: fn() -> a, observer: fn(Dynamic) -> Nil) -> a
@@ -1059,9 +794,6 @@ fn raise_test_exit(reason: a) -> b
 @external(erlang, "scope_test_ffi", "raise_test_throw")
 fn raise_test_throw(reason: a) -> b
 
-@external(erlang, "scope_test_ffi", "is_stacktrace_list")
-fn is_stacktrace_list(stacktrace: Dynamic) -> Bool
-
 @external(erlang, "scope_test_ffi", "decode_failure_event")
 fn decode_failure_event(
   measurements: Dynamic,
@@ -1074,33 +806,46 @@ fn is_callback_failure_reason(reason: Dynamic, expected: String) -> Bool
 @external(erlang, "scope_test_ffi", "is_panic_reason")
 fn is_panic_reason(reason: Dynamic, expected: String) -> Bool
 
-@external(erlang, "scope_test_ffi", "term_equals")
-fn term_equals(a: Dynamic, b: Dynamic) -> Bool
-
 @external(erlang, "scope_test_ffi", "telemetry_persist")
 fn telemetry_persist() -> Nil
-
-@external(erlang, "scope_test_ffi", "sleep")
-fn sleep(ms: Int) -> Nil
-
-@external(erlang, "scope_test_ffi", "is_native_integer")
-fn is_native_integer(term: Dynamic) -> Bool
-
-@external(erlang, "scope_test_ffi", "is_positive_integer")
-fn is_positive_integer(term: Dynamic) -> Bool
-
-@external(erlang, "scope_test_ffi", "is_non_negative_integer")
-fn is_non_negative_integer(term: Dynamic) -> Bool
 
 @external(erlang, "scope_test_ffi", "is_native_reference")
 fn is_native_reference(term: Dynamic) -> Bool
 
-@external(erlang, "scope_test_ffi", "has_origin_frame")
-fn has_origin_frame(
-  stacktrace: Dynamic,
-  module: String,
-  function: String,
-) -> Bool
+const exception_classes = ["error", "exit", "throw"]
+
+/// Raises `reason` with `class`, from `raise_test_<class>`.
+fn raise_as(class: String, reason: String) -> a {
+  case class {
+    "error" -> raise_test_error(reason)
+    "exit" -> raise_test_exit(reason)
+    _ -> raise_test_throw(reason)
+  }
+}
+
+/// Checks that `caught` is the exception `raise_as` raised, with the frame
+/// that raised it, and returns its stacktrace.
+fn assert_original_exception(
+  caught: native.Caught(a),
+  class: String,
+  reason: String,
+) -> Dynamic {
+  let assert native.CaughtException(caught_class, caught_reason, stacktrace) =
+    caught
+    as { "expected an exception of class " <> class }
+  #(caught_class, caught_reason)
+  |> should.equal(#(class, ffi.to_dynamic(reason)))
+  #(
+    class,
+    native.has_origin_frame(
+      stacktrace,
+      "scope_test_ffi",
+      "raise_test_" <> class,
+    ),
+  )
+  |> should.equal(#(class, True))
+  stacktrace
+}
 
 fn with_handler(
   event: sinal.Event(m, d),
@@ -1113,321 +858,68 @@ fn with_handler(
   |> sinal.with_subscriptions(work)
 }
 
-pub fn scoped_lifetime_ordinary_completion_test() {
-  let empty = fields.empty()
-  let ev_name = ["scope", "ordinary"]
-  let ev = sinal.event(ev_name, empty, empty)
-  let subject = process.new_subject()
-  let handler = fn(_, _, _) {
-    process.send(subject, "handler_called")
-    Ok(Nil)
-  }
-
-  let result =
-    with_handler(ev, handler, fn(_) { Nil }, fn() {
-      sinal.emit(ev, Nil, Nil)
-      "work_value"
-    })
-
-  result
-  |> should.equal(
-    Ok(
-      sinal.SubscriptionCompletion(
-        work_result: "work_value",
-        cleanup_failures: [],
-      ),
-    ),
-  )
-  process.receive(subject, 100) |> should.equal(Ok("handler_called"))
-
-  // After scope completion, handler is detached
-  sinal.emit(ev, Nil, Nil)
-  process.receive(subject, 50) |> should.be_error()
-}
-
-pub fn scoped_lifetime_attach_refusal_test() {
-  let empty = fields.empty()
-  let ev = sinal.event(["scope", "dup"], empty, empty)
-  let subject = process.new_subject()
-  let holder =
-    sinal.subscription(ev, fn(_, _) { Nil }) |> sinal.with_id("scope-dup-id")
-  let assert Ok(held) = sinal.attach(holder)
-
-  let result =
-    sinal.with_subscriptions(sinal.subscriptions([holder]), fn() {
-      process.send(subject, "should_not_run")
-      "work"
-    })
-
-  result
-  |> should.equal(
-    Error(
-      sinal.SubscriptionAttachFailed(0, sinal.AlreadyExists("scope-dup-id"), []),
-    ),
-  )
-  process.receive(subject, 50) |> should.be_error()
-  sinal.detach(held) |> should.equal(Ok(Nil))
-}
-
 pub fn scoped_lifetime_exceptional_work_cleanup_and_reraise_test() {
-  let empty = fields.empty()
-  let ev_name = ["scope", "exceptional"]
-  let ev = sinal.event(ev_name, empty, empty)
-
-  // 1. erlang:error/1 fidelity
-  let subject_err = process.new_subject()
-  let handler_err = fn(_, _, _) {
-    process.send(subject_err, "called_before_crash")
-    Ok(Nil)
-  }
+  let ev = sinal.event(["scope", "exceptional"], fields.empty(), fields.empty())
+  use class <- list.each(exception_classes)
+  let reason = "work_failure_" <> class
+  let called = process.new_subject()
   let original = process.new_subject()
-  let caught_err =
-    catch_exception(fn() {
-      with_handler(ev, handler_err, fn(_) { Nil }, fn() {
-        sinal.emit(ev, Nil, Nil)
-        observe_exception(
-          fn() { raise_test_error("work_failure_error") },
-          fn(exception) { process.send(original, exception) },
-        )
-      })
-    })
-  let assert Ok(original_exception) = process.receive(original, 100)
-  term_equals(original_exception, ffi.to_dynamic(caught_err)) |> should.be_true
-  case caught_err {
-    CaughtException(class, reason, stacktrace) -> {
-      class |> should.equal("error")
-      term_equals(reason, ffi.to_dynamic("work_failure_error"))
-      |> should.equal(True)
-      is_stacktrace_list(stacktrace) |> should.equal(True)
-      has_origin_frame(stacktrace, "scope_test_ffi", "raise_test_error")
-      |> should.equal(True)
-    }
-    Returned(_) -> panic as "expected caught error exception"
-  }
-  process.receive(subject_err, 100) |> should.equal(Ok("called_before_crash"))
-  sinal.emit(ev, Nil, Nil)
-  process.receive(subject_err, 50) |> should.be_error()
-
-  // 2. erlang:exit/1 fidelity
-  let subject_exit = process.new_subject()
-  let handler_exit = fn(_, _, _) {
-    process.send(subject_exit, "called_before_exit")
-    Ok(Nil)
-  }
-  let original = process.new_subject()
-  let caught_exit =
-    catch_exception(fn() {
-      with_handler(ev, handler_exit, fn(_) { Nil }, fn() {
-        sinal.emit(ev, Nil, Nil)
-        observe_exception(
-          fn() { raise_test_exit("work_failure_exit") },
-          fn(exception) { process.send(original, exception) },
-        )
-      })
-    })
-  let assert Ok(original_exception) = process.receive(original, 100)
-  term_equals(original_exception, ffi.to_dynamic(caught_exit)) |> should.be_true
-  case caught_exit {
-    CaughtException(class, reason, stacktrace) -> {
-      class |> should.equal("exit")
-      term_equals(reason, ffi.to_dynamic("work_failure_exit"))
-      |> should.equal(True)
-      is_stacktrace_list(stacktrace) |> should.equal(True)
-      has_origin_frame(stacktrace, "scope_test_ffi", "raise_test_exit")
-      |> should.equal(True)
-    }
-    Returned(_) -> panic as "expected caught exit exception"
-  }
-  process.receive(subject_exit, 100) |> should.equal(Ok("called_before_exit"))
-  sinal.emit(ev, Nil, Nil)
-  process.receive(subject_exit, 50) |> should.be_error()
-
-  // 3. erlang:throw/1 fidelity
-  let subject_throw = process.new_subject()
-  let handler_throw = fn(_, _, _) {
-    process.send(subject_throw, "called_before_throw")
-    Ok(Nil)
-  }
-  let original = process.new_subject()
-  let caught_throw =
-    catch_exception(fn() {
-      with_handler(ev, handler_throw, fn(_) { Nil }, fn() {
-        sinal.emit(ev, Nil, Nil)
-        observe_exception(
-          fn() { raise_test_throw("work_failure_throw") },
-          fn(exception) { process.send(original, exception) },
-        )
-      })
-    })
-  let assert Ok(original_exception) = process.receive(original, 100)
-  term_equals(original_exception, ffi.to_dynamic(caught_throw))
-  |> should.be_true
-  case caught_throw {
-    CaughtException(class, reason, stacktrace) -> {
-      class |> should.equal("throw")
-      term_equals(reason, ffi.to_dynamic("work_failure_throw"))
-      |> should.equal(True)
-      is_stacktrace_list(stacktrace) |> should.equal(True)
-      has_origin_frame(stacktrace, "scope_test_ffi", "raise_test_throw")
-      |> should.equal(True)
-    }
-    Returned(_) -> panic as "expected caught throw exception"
-  }
-  process.receive(subject_throw, 100) |> should.equal(Ok("called_before_throw"))
-  sinal.emit(ev, Nil, Nil)
-  process.receive(subject_throw, 50) |> should.be_error()
-}
-
-pub fn scoped_lifetime_cleanup_error_does_not_mask_work_exception_test() {
-  let empty = fields.empty()
-  let ev_name = ["scope", "cleanup_err_mask"]
-  let ev = sinal.event(ev_name, empty, empty)
-  let cleanup_failure_subject = process.new_subject()
-
   let handler = fn(_, _, _) {
-    // Handler failure removes it from telemetry
-    Error("fail_and_remove_for_detach_error")
+    process.send(called, class)
+    Ok(Nil)
   }
-  let on_cleanup_failure = fn(failure) {
-    process.send(cleanup_failure_subject, failure)
-  }
-
-  // Work throws while cleanup encounters DetachReturnedError(NotAttached)
-  let original = process.new_subject()
   let caught =
-    catch_exception(fn() {
-      with_handler(ev, handler, on_cleanup_failure, fn() {
+    native.catch_exception(fn() {
+      with_handler(ev, handler, fn(_) { Nil }, fn() {
         sinal.emit(ev, Nil, Nil)
-        observe_exception(
-          fn() { raise_test_throw("work_throw_with_cleanup_error") },
-          fn(exception) { process.send(original, exception) },
-        )
+        observe_exception(fn() { raise_as(class, reason) }, process.send(
+          original,
+          _,
+        ))
       })
     })
+  assert_original_exception(caught, class, reason)
+  #(class, process.receive(original, 0))
+  |> should.equal(#(class, Ok(ffi.to_dynamic(caught))))
 
-  let assert Ok(failure) = process.receive(cleanup_failure_subject, 100)
-  failure
-  |> should.equal(sinal.SubscriptionCleanupFailure(0, sinal.AlreadyDetached))
-
-  let assert Ok(original_exception) = process.receive(original, 100)
-  term_equals(original_exception, ffi.to_dynamic(caught)) |> should.be_true
-  case caught {
-    CaughtException(class, reason, stacktrace) -> {
-      class |> should.equal("throw")
-      term_equals(reason, ffi.to_dynamic("work_throw_with_cleanup_error"))
-      |> should.equal(True)
-      is_stacktrace_list(stacktrace) |> should.equal(True)
-      has_origin_frame(stacktrace, "scope_test_ffi", "raise_test_throw")
-      |> should.equal(True)
-    }
-    Returned(_) -> panic as "expected work throw to be preserved"
-  }
+  // The scope's handler ran during the work and is gone after it.
+  process.receive(called, 0) |> should.equal(Ok(class))
+  sinal.emit(ev, Nil, Nil)
+  #(class, process.receive(called, 0)) |> should.equal(#(class, Error(Nil)))
 }
 
 pub fn scoped_lifetime_cleanup_reporter_failure_does_not_mask_work_exception_test() {
-  let empty = fields.empty()
-  let ev_name = ["scope", "reporter_fail"]
-  let ev = sinal.event(ev_name, empty, empty)
-  let cleanup_failure_subject = process.new_subject()
-
-  let handler = fn(_, _, _) {
-    // Cause handler failure so telemetry removes it before scope exit
-    Error("fail_and_remove")
-  }
-
+  let ev =
+    sinal.event(["scope", "reporter_fail"], fields.empty(), fields.empty())
+  use class <- list.each(exception_classes)
+  let reason = "original_work_" <> class
+  let cleanup_failures = process.new_subject()
+  let original = process.new_subject()
+  // The handler fails, so it is removed before the scope exits.
+  let handler = fn(_, _, _) { Error("fail_and_remove") }
   let on_cleanup_failure = fn(failure) {
-    process.send(cleanup_failure_subject, failure)
-    // Panicking inside reporter must not mask original work exception
+    process.send(cleanup_failures, failure)
+    // Panicking inside the reporter must not mask the work's exception.
     panic as "reporter_panicked"
   }
-
-  // 1. Error class work exception with reporter panic
-  let original = process.new_subject()
-  let caught_err =
-    catch_exception(fn() {
+  let caught =
+    native.catch_exception(fn() {
       with_handler(ev, handler, on_cleanup_failure, fn() {
         sinal.emit(ev, Nil, Nil)
-        observe_exception(
-          fn() { raise_test_error("original_work_error") },
-          fn(exception) { process.send(original, exception) },
-        )
+        observe_exception(fn() { raise_as(class, reason) }, process.send(
+          original,
+          _,
+        ))
       })
     })
-  let assert Ok(failure) = process.receive(cleanup_failure_subject, 100)
-  failure
-  |> should.equal(sinal.SubscriptionCleanupFailure(0, sinal.AlreadyDetached))
-  let assert Ok(original_exception) = process.receive(original, 100)
-  term_equals(original_exception, ffi.to_dynamic(caught_err)) |> should.be_true
-  case caught_err {
-    CaughtException(class, reason, stacktrace) -> {
-      class |> should.equal("error")
-      term_equals(reason, ffi.to_dynamic("original_work_error"))
-      |> should.equal(True)
-      is_stacktrace_list(stacktrace) |> should.equal(True)
-      has_origin_frame(stacktrace, "scope_test_ffi", "raise_test_error")
-      |> should.equal(True)
-    }
-    Returned(_) -> panic as "expected caught error exception"
-  }
-
-  // 2. Exit class work exception with reporter panic
-  let original = process.new_subject()
-  let caught_exit =
-    catch_exception(fn() {
-      with_handler(ev, handler, on_cleanup_failure, fn() {
-        sinal.emit(ev, Nil, Nil)
-        observe_exception(
-          fn() { raise_test_exit("original_work_exit") },
-          fn(exception) { process.send(original, exception) },
-        )
-      })
-    })
-  let assert Ok(failure) = process.receive(cleanup_failure_subject, 100)
-  failure
-  |> should.equal(sinal.SubscriptionCleanupFailure(0, sinal.AlreadyDetached))
-  let assert Ok(original_exception) = process.receive(original, 100)
-  term_equals(original_exception, ffi.to_dynamic(caught_exit)) |> should.be_true
-  case caught_exit {
-    CaughtException(class, reason, stacktrace) -> {
-      class |> should.equal("exit")
-      term_equals(reason, ffi.to_dynamic("original_work_exit"))
-      |> should.equal(True)
-      is_stacktrace_list(stacktrace) |> should.equal(True)
-      has_origin_frame(stacktrace, "scope_test_ffi", "raise_test_exit")
-      |> should.equal(True)
-    }
-    Returned(_) -> panic as "expected caught exit exception"
-  }
-
-  // 3. Throw class work exception with reporter panic
-  let original = process.new_subject()
-  let caught_throw =
-    catch_exception(fn() {
-      with_handler(ev, handler, on_cleanup_failure, fn() {
-        sinal.emit(ev, Nil, Nil)
-        observe_exception(
-          fn() { raise_test_throw("original_work_throw") },
-          fn(exception) { process.send(original, exception) },
-        )
-      })
-    })
-  let assert Ok(failure) = process.receive(cleanup_failure_subject, 100)
-  failure
-  |> should.equal(sinal.SubscriptionCleanupFailure(0, sinal.AlreadyDetached))
-  let assert Ok(original_exception) = process.receive(original, 100)
-  term_equals(original_exception, ffi.to_dynamic(caught_throw))
-  |> should.be_true
-  case caught_throw {
-    CaughtException(class, reason, stacktrace) -> {
-      class |> should.equal("throw")
-      term_equals(reason, ffi.to_dynamic("original_work_throw"))
-      |> should.equal(True)
-      is_stacktrace_list(stacktrace) |> should.equal(True)
-      has_origin_frame(stacktrace, "scope_test_ffi", "raise_test_throw")
-      |> should.equal(True)
-    }
-    Returned(_) -> panic as "expected caught throw exception"
-  }
+  assert_original_exception(caught, class, reason)
+  #(class, process.receive(original, 0))
+  |> should.equal(#(class, Ok(ffi.to_dynamic(caught))))
+  #(class, process.receive(cleanup_failures, 0))
+  |> should.equal(#(
+    class,
+    Ok(sinal.SubscriptionCleanupFailure(0, sinal.AlreadyDetached)),
+  ))
 }
 
 pub fn scoped_lifetime_nested_identity_test() {
@@ -1488,110 +980,32 @@ pub fn scoped_lifetime_nested_identity_test() {
   process.receive(outer_subject, 50) |> should.be_error()
 }
 
-pub fn scoped_lifetime_already_removed_not_attached_test() {
-  let empty = fields.empty()
-  let ev_name = ["scope", "already_removed"]
-  let ev = sinal.event(ev_name, empty, empty)
-
-  let handler = fn(_, _, _) {
-    // Cause handler failure so telemetry detaches it
-    Error("fail_handler")
-  }
-
-  let result =
-    with_handler(ev, handler, fn(_) { Nil }, fn() {
-      sinal.emit(ev, Nil, Nil)
-      "work_survived"
-    })
-
-  result
-  |> should.equal(
-    Ok(
-      sinal.SubscriptionCompletion(
-        work_result: "work_survived",
-        cleanup_failures: [
-          sinal.SubscriptionCleanupFailure(0, sinal.AlreadyDetached),
-        ],
-      ),
-    ),
-  )
-}
-
 pub fn remove_all_handler_on_failure_across_events_test() {
-  let empty = fields.empty()
-  let ev1_name = ["multi_fail", "ev1"]
-  let ev2_name = ["multi_fail", "ev2"]
-  let ev1 = sinal.event(ev1_name, empty, empty)
-  let ev2 = sinal.event(ev2_name, empty, empty)
-
-  // 1. Failure via erlang:error/1 removes handler from every registered event
-  let hid_err = "multi-fail-err"
-  let ev2_called_err = process.new_subject()
-  let handler_err = fn(selected_ev, _, _) {
-    case sinal.name(selected_ev) {
-      ["multi_fail", "ev1"] -> raise_test_error("fail_on_ev1_error")
+  let first = sinal.event(["multi_fail", "ev1"], fields.empty(), fields.empty())
+  let second =
+    sinal.event(["multi_fail", "ev2"], fields.empty(), fields.empty())
+  use class <- list.each(exception_classes)
+  let second_called = process.new_subject()
+  let handler = fn(event, _, _) {
+    case sinal.name(event) {
+      ["multi_fail", "ev1"] -> raise_as(class, "fail_on_ev1")
       _ -> {
-        process.send(ev2_called_err, "called")
+        process.send(second_called, class)
         Ok(Nil)
       }
     }
   }
-  let assert Ok(att_err) =
+  let assert Ok(attachment) =
     sinal.attach(
-      sinal.handler([ev1, ev2], handler_err, fn(_, _) { Nil })
-      |> sinal.with_id(hid_err),
+      sinal.handler([first, second], handler, fn(_, _) { Nil })
+      |> sinal.with_id("multi-fail-" <> class),
     )
 
-  sinal.emit(ev1, Nil, Nil)
-  sinal.emit(ev2, Nil, Nil)
-  process.receive(ev2_called_err, 50) |> should.be_error()
-  sinal.detach(att_err) |> should.equal(Error(Nil))
-
-  // 2. Failure via erlang:exit/1 removes handler from every registered event
-  let hid_exit = "multi-fail-exit"
-  let ev2_called_exit = process.new_subject()
-  let handler_exit = fn(selected_ev, _, _) {
-    case sinal.name(selected_ev) {
-      ["multi_fail", "ev1"] -> raise_test_exit("fail_on_ev1_exit")
-      _ -> {
-        process.send(ev2_called_exit, "called")
-        Ok(Nil)
-      }
-    }
-  }
-  let assert Ok(att_exit) =
-    sinal.attach(
-      sinal.handler([ev1, ev2], handler_exit, fn(_, _) { Nil })
-      |> sinal.with_id(hid_exit),
-    )
-
-  sinal.emit(ev1, Nil, Nil)
-  sinal.emit(ev2, Nil, Nil)
-  process.receive(ev2_called_exit, 50) |> should.be_error()
-  sinal.detach(att_exit) |> should.equal(Error(Nil))
-
-  // 3. Failure via erlang:throw/1 removes handler from every registered event
-  let hid_throw = "multi-fail-throw"
-  let ev2_called_throw = process.new_subject()
-  let handler_throw = fn(selected_ev, _, _) {
-    case sinal.name(selected_ev) {
-      ["multi_fail", "ev1"] -> raise_test_throw("fail_on_ev1_throw")
-      _ -> {
-        process.send(ev2_called_throw, "called")
-        Ok(Nil)
-      }
-    }
-  }
-  let assert Ok(att_throw) =
-    sinal.attach(
-      sinal.handler([ev1, ev2], handler_throw, fn(_, _) { Nil })
-      |> sinal.with_id(hid_throw),
-    )
-
-  sinal.emit(ev1, Nil, Nil)
-  sinal.emit(ev2, Nil, Nil)
-  process.receive(ev2_called_throw, 50) |> should.be_error()
-  sinal.detach(att_throw) |> should.equal(Error(Nil))
+  sinal.emit(first, Nil, Nil)
+  sinal.emit(second, Nil, Nil)
+  #(class, process.receive(second_called, 0))
+  |> should.equal(#(class, Error(Nil)))
+  #(class, sinal.detach(attachment)) |> should.equal(#(class, Error(Nil)))
 }
 
 pub type SpanTestStartMetadata {
@@ -1702,25 +1116,13 @@ pub fn run_span_ordinary_success_test() {
   let assert Ok(#(start_meas, start_meta)) = process.receive(start_subject, 100)
   start_meta.metadata.method |> should.equal("GET")
   start_meta.metadata.route |> should.equal("/api/items")
-  is_positive_integer(
-    dynamic.int(span.system_time_in(start_meas.system_time, span.Native)),
-  )
-  |> should.equal(True)
-  is_native_integer(
-    dynamic.int(span.monotonic_time_in(start_meas.monotonic_time, span.Native)),
-  )
+  { span.system_time_in(start_meas.system_time, span.Native) > 0 }
   |> should.equal(True)
 
   let assert Ok(#(stop_meas, stop_meta)) = process.receive(stop_subject, 100)
   stop_meas.extra.bytes |> should.equal(1024)
   stop_meta.metadata.status |> should.equal(200)
-  is_non_negative_integer(
-    dynamic.int(span.duration_in(stop_meas.duration, span.Native)),
-  )
-  |> should.equal(True)
-  is_native_integer(
-    dynamic.int(span.monotonic_time_in(stop_meas.monotonic_time, span.Native)),
-  )
+  { span.duration_in(stop_meas.duration, span.Native) >= 0 }
   |> should.equal(True)
 
   // Context equality within one invocation and native reference check
@@ -1729,11 +1131,6 @@ pub fn run_span_ordinary_success_test() {
   is_native_reference(span_context_term(stop_meta.context))
   |> should.equal(True)
   start_meta.context |> should.equal(stop_meta.context)
-  term_equals(
-    span_context_term(start_meta.context),
-    span_context_term(stop_meta.context),
-  )
-  |> should.equal(True)
 
   sinal.detach(att1) |> should.equal(Ok(Nil))
   sinal.detach(att2) |> should.equal(Ok(Nil))
@@ -1794,57 +1191,6 @@ pub fn run_span_business_error_as_stop_test() {
   sinal.detach(att_exc) |> should.equal(Ok(Nil))
 }
 
-pub fn run_span_distinct_contexts_across_invocations_test() {
-  let sp = create_test_span()
-  let events = span.events(sp)
-  let context_subject = process.new_subject()
-
-  let start_handler = fn(
-    _ev,
-    _meas,
-    meta: span.StartMetadata(SpanTestStartMetadata),
-  ) {
-    process.send(context_subject, meta.context)
-    Ok(Nil)
-  }
-  let hid = "span-ctx-dist-handler"
-  let assert Ok(att) =
-    sinal.attach(
-      sinal.handler([events.start], start_handler, fn(_, _) { Nil })
-      |> sinal.with_id(hid),
-    )
-
-  let _ =
-    span.run(sp, SpanTestStartMetadata("GET", "/first"), fn() {
-      span.Completion(
-        Ok(1),
-        SpanTestExtraMeasurements(0),
-        SpanTestStopMetadata(200),
-      )
-    })
-  let assert Ok(ctx1) = process.receive(context_subject, 100)
-
-  let _ =
-    span.run(sp, SpanTestStartMetadata("GET", "/second"), fn() {
-      span.Completion(
-        Ok(2),
-        SpanTestExtraMeasurements(0),
-        SpanTestStopMetadata(200),
-      )
-    })
-  let assert Ok(ctx2) = process.receive(context_subject, 100)
-
-  // Contexts across distinct invocations must differ and be native references
-  let dyn1 = span_context_term(ctx1)
-  let dyn2 = span_context_term(ctx2)
-  is_native_reference(dyn1) |> should.equal(True)
-  is_native_reference(dyn2) |> should.equal(True)
-  ctx1 |> should.not_equal(ctx2)
-  term_equals(dyn1, dyn2) |> should.equal(False)
-
-  sinal.detach(att) |> should.equal(Ok(Nil))
-}
-
 pub fn run_span_exception_reraise_and_event_test() {
   let sp = create_test_span()
   let events = span.events(sp)
@@ -1893,177 +1239,39 @@ pub fn run_span_exception_reraise_and_event_test() {
       |> sinal.with_id(hid3),
     )
 
-  // 1. Error class
-  let caught_err =
-    catch_exception(fn() {
-      span.run(sp, SpanTestStartMetadata("POST", "/fail-error"), fn() {
-        raise_test_error("fatal_span_error")
+  list.each(exception_classes, fn(class) {
+    let reason = "fatal_span_" <> class
+    let caught =
+      native.catch_exception(fn() {
+        span.run(sp, SpanTestStartMetadata("POST", "/fail"), fn() {
+          raise_as(class, reason)
+        })
       })
-    })
-  let caught_err_stack = case caught_err {
-    CaughtException(class, reason, stacktrace) -> {
-      class |> should.equal("error")
-      term_equals(reason, ffi.to_dynamic("fatal_span_error"))
-      |> should.equal(True)
-      is_stacktrace_list(stacktrace) |> should.equal(True)
-      has_origin_frame(stacktrace, "scope_test_ffi", "raise_test_error")
-      |> should.equal(True)
-      stacktrace
-    }
-    Returned(_) -> panic as "expected error exception"
-  }
-  let assert Ok(start_meta_err) = process.receive(start_subject, 100)
-  let assert Ok(#(meas_err, exc_meta_err)) = process.receive(exc_subject, 100)
-  exc_meta_err.kind |> should.equal(span.ExceptionError)
-  exc_meta_err.context |> should.equal(start_meta_err.context)
-  is_non_negative_integer(
-    dynamic.int(span.duration_in(meas_err.duration, span.Native)),
-  )
-  |> should.equal(True)
-  is_native_integer(
-    dynamic.int(span.monotonic_time_in(meas_err.monotonic_time, span.Native)),
-  )
-  |> should.equal(True)
-  is_native_reference(span_context_term(exc_meta_err.context))
-  |> should.equal(True)
-  term_equals(
-    span_context_term(start_meta_err.context),
-    span_context_term(exc_meta_err.context),
-  )
-  |> should.equal(True)
-  term_equals(
-    span.stacktrace_to_dynamic(exc_meta_err.stacktrace),
-    caught_err_stack,
-  )
-  |> should.equal(True)
-  has_origin_frame(
-    span.stacktrace_to_dynamic(exc_meta_err.stacktrace),
-    "scope_test_ffi",
-    "raise_test_error",
-  )
-  |> should.equal(True)
-  term_equals(
-    span.reason_to_dynamic(exc_meta_err.reason),
-    ffi.to_dynamic("fatal_span_error"),
-  )
-  |> should.equal(True)
-  process.receive(stop_subject, 50) |> should.be_error()
+    let stacktrace = assert_original_exception(caught, class, reason)
 
-  // 2. Exit class
-  let caught_exit =
-    catch_exception(fn() {
-      span.run(sp, SpanTestStartMetadata("POST", "/fail-exit"), fn() {
-        raise_test_exit("fatal_span_exit")
-      })
-    })
-  let caught_exit_stack = case caught_exit {
-    CaughtException(class, reason, stacktrace) -> {
-      class |> should.equal("exit")
-      term_equals(reason, ffi.to_dynamic("fatal_span_exit"))
-      |> should.equal(True)
-      is_stacktrace_list(stacktrace) |> should.equal(True)
-      has_origin_frame(stacktrace, "scope_test_ffi", "raise_test_exit")
-      |> should.equal(True)
-      stacktrace
+    let assert Ok(start_meta) = process.receive(start_subject, 0)
+    let assert Ok(#(meas, exc_meta)) = process.receive(exc_subject, 0)
+    let kind = case class {
+      "error" -> span.ExceptionError
+      "exit" -> span.ExceptionExit
+      _ -> span.ExceptionThrow
     }
-    Returned(_) -> panic as "expected exit exception"
-  }
-  let assert Ok(start_meta_exit) = process.receive(start_subject, 100)
-  let assert Ok(#(meas_exit, exc_meta_exit)) = process.receive(exc_subject, 100)
-  exc_meta_exit.kind |> should.equal(span.ExceptionExit)
-  exc_meta_exit.context |> should.equal(start_meta_exit.context)
-  is_non_negative_integer(
-    dynamic.int(span.duration_in(meas_exit.duration, span.Native)),
-  )
-  |> should.equal(True)
-  is_native_integer(
-    dynamic.int(span.monotonic_time_in(meas_exit.monotonic_time, span.Native)),
-  )
-  |> should.equal(True)
-  is_native_reference(span_context_term(exc_meta_exit.context))
-  |> should.equal(True)
-  term_equals(
-    span_context_term(start_meta_exit.context),
-    span_context_term(exc_meta_exit.context),
-  )
-  |> should.equal(True)
-  term_equals(
-    span.stacktrace_to_dynamic(exc_meta_exit.stacktrace),
-    caught_exit_stack,
-  )
-  |> should.equal(True)
-  has_origin_frame(
-    span.stacktrace_to_dynamic(exc_meta_exit.stacktrace),
-    "scope_test_ffi",
-    "raise_test_exit",
-  )
-  |> should.equal(True)
-  term_equals(
-    span.reason_to_dynamic(exc_meta_exit.reason),
-    ffi.to_dynamic("fatal_span_exit"),
-  )
-  |> should.equal(True)
-  process.receive(stop_subject, 50) |> should.be_error()
+    exc_meta.kind |> should.equal(kind)
+    #(class, exc_meta.context) |> should.equal(#(class, start_meta.context))
+    is_native_reference(span_context_term(exc_meta.context))
+    |> should.equal(True)
+    { span.duration_in(meas.duration, span.Native) >= 0 } |> should.equal(True)
+    // The event carries the reason and the stacktrace that are re-raised.
+    #(class, span.stacktrace_to_dynamic(exc_meta.stacktrace))
+    |> should.equal(#(class, stacktrace))
+    #(class, span.reason_to_dynamic(exc_meta.reason))
+    |> should.equal(#(class, ffi.to_dynamic(reason)))
 
-  // 3. Throw class
-  let caught_throw =
-    catch_exception(fn() {
-      span.run(sp, SpanTestStartMetadata("POST", "/fail-throw"), fn() {
-        raise_test_throw("fatal_span_throw")
-      })
-    })
-  let caught_throw_stack = case caught_throw {
-    CaughtException(class, reason, stacktrace) -> {
-      class |> should.equal("throw")
-      term_equals(reason, ffi.to_dynamic("fatal_span_throw"))
-      |> should.equal(True)
-      is_stacktrace_list(stacktrace) |> should.equal(True)
-      has_origin_frame(stacktrace, "scope_test_ffi", "raise_test_throw")
-      |> should.equal(True)
-      stacktrace
-    }
-    Returned(_) -> panic as "expected throw exception"
-  }
-  let assert Ok(start_meta_throw) = process.receive(start_subject, 100)
-  let assert Ok(#(meas_throw, exc_meta_throw)) =
-    process.receive(exc_subject, 100)
-  exc_meta_throw.kind |> should.equal(span.ExceptionThrow)
-  exc_meta_throw.context |> should.equal(start_meta_throw.context)
-  is_non_negative_integer(
-    dynamic.int(span.duration_in(meas_throw.duration, span.Native)),
-  )
-  |> should.equal(True)
-  is_native_integer(
-    dynamic.int(span.monotonic_time_in(meas_throw.monotonic_time, span.Native)),
-  )
-  |> should.equal(True)
-  is_native_reference(span_context_term(exc_meta_throw.context))
-  |> should.equal(True)
-  term_equals(
-    span_context_term(start_meta_throw.context),
-    span_context_term(exc_meta_throw.context),
-  )
-  |> should.equal(True)
-  term_equals(
-    span.stacktrace_to_dynamic(exc_meta_throw.stacktrace),
-    caught_throw_stack,
-  )
-  |> should.equal(True)
-  has_origin_frame(
-    span.stacktrace_to_dynamic(exc_meta_throw.stacktrace),
-    "scope_test_ffi",
-    "raise_test_throw",
-  )
-  |> should.equal(True)
-  term_equals(
-    span.reason_to_dynamic(exc_meta_throw.reason),
-    ffi.to_dynamic("fatal_span_throw"),
-  )
-  |> should.equal(True)
-  process.receive(stop_subject, 50) |> should.be_error()
-
-  // Prove no second exception event remains after final throw case
-  process.receive(exc_subject, 50) |> should.be_error()
+    // One exception event and no stop event.
+    #(class, process.receive(stop_subject, 0))
+    |> should.equal(#(class, Error(Nil)))
+    process.receive(exc_subject, 0) |> should.be_error()
+  })
 
   sinal.detach(att1) |> should.equal(Ok(Nil))
   sinal.detach(att2) |> should.equal(Ok(Nil))
@@ -2171,115 +1379,6 @@ pub fn run_span_nested_ordering_test() {
   sinal.detach(a2) |> should.equal(Ok(Nil))
   sinal.detach(a3) |> should.equal(Ok(Nil))
   sinal.detach(a4) |> should.equal(Ok(Nil))
-}
-
-pub fn raw_telemetry_handler_observes_sinal_emission_test() {
-  let ev_name = ["raw_boundary", "sinal_to_raw"]
-  let key = "value"
-  let val_field = fields.field(key, dynamic.int, decode.int)
-  let ev = sinal.event(ev_name, val_field, fields.empty())
-
-  let subject = process.new_subject()
-  let listener_id = ffi.to_dynamic(atom.create("raw_listener_for_sinal"))
-  let listener_cb = fn(_name, measurements, _meta) {
-    let val = case ffi.map_lookup(measurements, atom.create(key)) {
-      ffi.Present(v) -> v
-      _ -> ffi.to_dynamic(-1)
-    }
-    process.send(subject, val)
-  }
-  let assert Ok(Nil) =
-    native.attach(listener_id, [list.map(ev_name, atom.create)], listener_cb)
-
-  sinal.emit(ev, 888, Nil)
-
-  let assert Ok(received_val) = process.receive(subject, 100)
-  term_equals(received_val, dynamic.int(888)) |> should.equal(True)
-
-  let _ = native.detach(listener_id)
-}
-
-pub fn sinal_handler_observes_raw_telemetry_emission_test() {
-  let ev_name = ["raw_boundary", "raw_to_sinal"]
-  let key = "count"
-  let count_field = fields.field(key, dynamic.int, decode.int)
-  let ev = sinal.event(ev_name, count_field, fields.empty())
-  let hid = "sinal-observing-raw"
-  let subject = process.new_subject()
-
-  let handler = fn(_ev, count: Int, _meta) {
-    process.send(subject, count)
-    Ok(Nil)
-  }
-  let assert Ok(att) =
-    sinal.attach(
-      sinal.handler([ev], handler, fn(_, _) { Nil }) |> sinal.with_id(hid),
-    )
-
-  let raw_map = native_map([#(key, dynamic.int(999))])
-  native_emit(ev_name, raw_map, native_map([]))
-
-  process.receive(subject, 100) |> should.equal(Ok(999))
-
-  sinal.detach(att) |> should.equal(Ok(Nil))
-}
-
-pub fn synchronous_execution_in_caller_pid_and_slow_handler_blocks_test() {
-  let ev_name = ["sync_test", "blocking"]
-  let empty = fields.empty()
-  let ev = sinal.event(ev_name, empty, empty)
-  let hid = "sync-blocking-handler"
-  let subject = process.new_subject()
-
-  let handler = fn(_ev, _meas, _meta) {
-    sleep(25)
-    process.send(subject, "handler_finished")
-    Ok(Nil)
-  }
-  let assert Ok(att) =
-    sinal.attach(
-      sinal.handler([ev], handler, fn(_, _) { Nil }) |> sinal.with_id(hid),
-    )
-
-  // When emit returns, the slow handler has already finished
-  sinal.emit(ev, Nil, Nil)
-  process.receive(subject, 10) |> should.equal(Ok("handler_finished"))
-
-  sinal.detach(att) |> should.equal(Ok(Nil))
-}
-
-pub fn concurrent_emitters_test() {
-  let ev_name = ["concurrency", "parallel_emit"]
-  let key = "worker_id"
-  let worker_field = fields.field(key, dynamic.int, decode.int)
-  let ev = sinal.event(ev_name, worker_field, fields.empty())
-  let hid = "concurrency-parallel-handler"
-  let subject = process.new_subject()
-
-  let handler = fn(_ev, worker_id: Int, _meta) {
-    process.send(subject, worker_id)
-    Ok(Nil)
-  }
-  let assert Ok(att) =
-    sinal.attach(
-      sinal.handler([ev], handler, fn(_, _) { Nil }) |> sinal.with_id(hid),
-    )
-
-  // Spawn 5 workers that emit concurrently
-  process.spawn(fn() { sinal.emit(ev, 1, Nil) })
-  process.spawn(fn() { sinal.emit(ev, 2, Nil) })
-  process.spawn(fn() { sinal.emit(ev, 3, Nil) })
-  process.spawn(fn() { sinal.emit(ev, 4, Nil) })
-  process.spawn(fn() { sinal.emit(ev, 5, Nil) })
-
-  // Receive all 5 events
-  let assert Ok(_) = process.receive(subject, 200)
-  let assert Ok(_) = process.receive(subject, 200)
-  let assert Ok(_) = process.receive(subject, 200)
-  let assert Ok(_) = process.receive(subject, 200)
-  let assert Ok(_) = process.receive(subject, 200)
-
-  sinal.detach(att) |> should.equal(Ok(Nil))
 }
 
 pub fn telemetry_persist_preserves_handlers_test() {

@@ -25,10 +25,6 @@
         treefmtEval = treefmt-nix.lib.evalModule pkgs {
           projectRootFile = "flake.nix";
           settings.global.excludes = [
-            "**/*.pdf"
-            ".render/**"
-            ".artifacts/**"
-            "build/**"
             "docs/benchmarks/*-provenance.json"
           ];
           programs.gleam.enable = true;

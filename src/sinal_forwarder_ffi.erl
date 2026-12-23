@@ -5,8 +5,6 @@
     find_target/1,
     new_counters/0,
     shared_counters/1,
-    add_get/3,
-    exchange/3,
     decrement_floor/2,
     put_route/2,
     erase_route/1,
@@ -24,39 +22,10 @@
 new_counters() ->
     atomics:new(3, [{signed, true}]).
 
-%% The diagnostic counters of a forwarder name, created on first use and
-%% kept in `persistent_term` for the life of the node, so that every
-%% `Forwarder` value built from one name shares them. Storing a new key does
-%% not trigger the global scan that replacing or erasing one does.
+%% The diagnostic counters of a forwarder name, created on first use, so
+%% that every `Forwarder` value built from one name shares them.
 shared_counters(Name) ->
-    Key = {sinal_forwarder_counters, Name},
-    case persistent_term:get(Key, undefined) of
-        undefined ->
-            global:trans(
-                {Key, self()},
-                fun() ->
-                    case persistent_term:get(Key, undefined) of
-                        undefined ->
-                            Counters = new_counters(),
-                            persistent_term:put(Key, Counters),
-                            Counters;
-                        Counters ->
-                            Counters
-                    end
-                end,
-                [node()]
-            );
-        Counters ->
-            Counters
-    end.
-
-add_get(Ref, Index, Delta) ->
-    atomics:add_get(Ref, Index, Delta).
-
-%% Atomically reads a slot and resets it to Value, returning the prior
-%% reading. Used to drain a counter exactly once per cycle.
-exchange(Ref, Index, Value) ->
-    atomics:exchange(Ref, Index, Value).
+    sinal_ffi:create_once({sinal_forwarder_counters, Name}, fun new_counters/0).
 
 %% Floored decrement is also used by best-effort diagnostic counters that
 %% may be drained across a restart. Admission uses separate counters belonging

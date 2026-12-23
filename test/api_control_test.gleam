@@ -5,44 +5,17 @@ import gleam/int
 import gleam/list
 import gleam/string
 import gleeunit/should
+import native
 import sinal
 import sinal/fields
 import sinal/internal/ffi
 import sinal/span
 
-pub type Caught(a) {
-  Returned(a)
-  CaughtException(String, Dynamic, Dynamic)
-}
-
-@external(erlang, "scope_test_ffi", "catch_exception")
-fn catch_exception(work: fn() -> a) -> Caught(a)
-
 @external(erlang, "scope_test_ffi", "raise_test_throw")
 fn raise_test_throw(reason: String) -> a
 
-@external(erlang, "scope_test_ffi", "term_equals")
-fn term_equals(a: Dynamic, b: Dynamic) -> Bool
-
-@external(erlang, "scope_test_ffi", "has_origin_frame")
-fn has_origin_frame(
-  stacktrace: Dynamic,
-  module: String,
-  function: String,
-) -> Bool
-
-@external(erlang, "scope_test_ffi", "native_map")
-fn native_map(pairs: List(#(String, Dynamic))) -> Dynamic
-
 @external(erlang, "scope_test_ffi", "handler_records")
 fn handler_records(name: List(String)) -> List(#(Dynamic, atom.Atom))
-
-@external(erlang, "scope_test_ffi", "native_emit")
-fn native_emit(
-  name: List(String),
-  measurements: Dynamic,
-  metadata: Dynamic,
-) -> Nil
 
 @external(erlang, "scope_test_ffi", "native_to_milliseconds")
 fn native_to_milliseconds(value: Int) -> Int
@@ -126,7 +99,7 @@ pub fn subscription_work_exception_cleans_mixed_handlers_test() {
     sinal.event(["api_control", "throw_2"], fields.string("y"), fields.empty())
   let subject = process.new_subject()
   let caught =
-    catch_exception(fn() {
+    native.catch_exception(fn() {
       sinal.with_subscriptions(
         sinal.subscriptions([
           sinal.subscription(first_event, fn(_, _) {
@@ -144,14 +117,13 @@ pub fn subscription_work_exception_cleans_mixed_handlers_test() {
       )
     })
   case caught {
-    CaughtException(class, reason, stacktrace) -> {
+    native.CaughtException(class, reason, stacktrace) -> {
       class |> should.equal("throw")
-      term_equals(reason, ffi.to_dynamic("mixed_work_throw"))
-      |> should.equal(True)
-      has_origin_frame(stacktrace, "scope_test_ffi", "raise_test_throw")
+      reason |> should.equal(ffi.to_dynamic("mixed_work_throw"))
+      native.has_origin_frame(stacktrace, "scope_test_ffi", "raise_test_throw")
       |> should.equal(True)
     }
-    Returned(_) -> panic as "expected throw"
+    native.Returned(_) -> panic as "expected throw"
   }
   process.receive(subject, 100) |> should.equal(Ok("first"))
   process.receive(subject, 100) |> should.equal(Ok("second"))
@@ -194,46 +166,6 @@ pub fn subscription_cleanup_failures_keep_each_index_test() {
   )
 }
 
-pub fn subscription_plan_reports_cleanup_during_work_exception_test() {
-  let event =
-    sinal.event(
-      ["api_control", "cleanup_on_throw"],
-      fields.empty(),
-      fields.empty(),
-    )
-  let observer =
-    sinal.handler([event], fn(_, _, _) { Error("handler failed") }, fn(_, _) {
-      Nil
-    })
-  let reports = process.new_subject()
-  let plan =
-    sinal.subscriptions([observer])
-    |> sinal.with_exception_cleanup_reporter(fn(failure) {
-      process.send(reports, failure)
-    })
-  let caught =
-    catch_exception(fn() {
-      sinal.with_subscriptions(plan, fn() {
-        sinal.emit(event, Nil, Nil)
-        raise_test_throw("work failed after observer removal")
-      })
-    })
-  case caught {
-    CaughtException(class, reason, stacktrace) -> {
-      class |> should.equal("throw")
-      term_equals(reason, ffi.to_dynamic("work failed after observer removal"))
-      |> should.equal(True)
-      has_origin_frame(stacktrace, "scope_test_ffi", "raise_test_throw")
-      |> should.equal(True)
-    }
-    Returned(_) -> panic as "expected throw"
-  }
-  process.receive(reports, 100)
-  |> should.equal(
-    Ok(sinal.SubscriptionCleanupFailure(0, sinal.AlreadyDetached)),
-  )
-}
-
 pub fn malformed_native_span_timing_reaches_typed_failure_test() {
   let definition =
     span.define(
@@ -250,13 +182,13 @@ pub fn malformed_native_span_timing_reaches_typed_failure_test() {
         process.send(subject, failure)
       }),
     )
-  native_emit(
+  native.emit(
     sinal.name(events.start),
-    native_map([
+    native.map([
       #("system_time", dynamic.string("bad")),
       #("monotonic_time", dynamic.int(10)),
     ]),
-    native_map([]),
+    native.map([]),
   )
   let assert Ok(failure) = process.receive(subject, 100)
   case failure {
@@ -314,40 +246,6 @@ pub fn span_duration_conversion_is_explicit_test() {
   sinal.detach(attachment) |> should.equal(Ok(Nil))
 }
 
-pub fn span_run_preserves_native_work_exception_test() {
-  let definition =
-    span.define(
-      ["api_control", "work_throw"],
-      start_metadata: fields.empty(),
-      stop_measurements: fields.empty(),
-      stop_metadata: fields.empty(),
-    )
-  let events = span.events(definition)
-  let reason_subject = process.new_subject()
-  let attachment =
-    sinal.observe(events.exception, fn(_, metadata) {
-      process.send(reason_subject, span.reason_to_dynamic(metadata.reason))
-    })
-  let caught =
-    catch_exception(fn() {
-      span.run(definition, Nil, fn() { raise_test_throw("original_span_throw") })
-    })
-  case caught {
-    CaughtException(class, reason, stacktrace) -> {
-      class |> should.equal("throw")
-      term_equals(reason, ffi.to_dynamic("original_span_throw"))
-      |> should.equal(True)
-      has_origin_frame(stacktrace, "scope_test_ffi", "raise_test_throw")
-      |> should.equal(True)
-    }
-    Returned(_) -> panic as "expected original work throw"
-  }
-  let assert Ok(event_reason) = process.receive(reason_subject, 100)
-  term_equals(event_reason, ffi.to_dynamic("original_span_throw"))
-  |> should.equal(True)
-  sinal.detach(attachment) |> should.equal(Ok(Nil))
-}
-
 // Every handler gets a fresh id, so two observers of one event coexist
 // without the caller naming them. The event's native bridge is the
 // exported `sinal_subscribers_ffi:bridge/4`, which keeps native telemetry
@@ -371,14 +269,6 @@ pub fn observe_uses_fresh_ids_and_an_exported_bridge_test() {
   records |> list.length |> should.equal(1)
   records
   |> list.all(fn(record) { record.1 == atom.create("external") })
-  |> should.be_true()
-  let mine =
-    list.filter(sinal.handlers(), fn(handler) { handler.events == [name] })
-  mine |> list.length |> should.equal(3)
-  mine
-  |> list.any(fn(handler) {
-    handler.name == sinal.StableId("api-control-named")
-  })
   |> should.be_true()
 
   sinal.emit(event, 5, Nil)

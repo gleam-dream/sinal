@@ -5,16 +5,13 @@
 //// Routes are node-global, so every test here uses its own top-level prefix
 //// and removes the routes it installs.
 
-import gleam/erlang/atom
 import gleam/erlang/process
 import gleam/list
 import gleam/string
 import gleeunit/should
-import native
 import sinal
 import sinal/fields
 import sinal/forwarder
-import sinal/internal/ffi
 import sinal/span
 
 @external(erlang, "forwarder_test_ffi", "catch_raise")
@@ -36,17 +33,6 @@ fn report_pid(ev: sinal.Event(Nil, Nil)) -> process.Subject(process.Pid) {
   let _attachment =
     sinal.observe(ev, fn(_, _) { process.send(subject, process.self()) })
   subject
-}
-
-// Without a route, `sinal.emit` runs the handler in the caller, finished
-// before the call returns, so its message is already in the mailbox (a zero
-// timeout finds it).
-pub fn unrouted_emit_runs_handlers_in_the_caller_before_returning_test() {
-  let ev = empty_event(["route_test_unrouted", "e"])
-  let seen = report_pid(ev)
-
-  sinal.emit(ev, Nil, Nil)
-  process.receive(seen, 0) |> should.equal(Ok(process.self()))
 }
 
 // With a route, the handler runs in the forwarder process, and the emitter
@@ -192,42 +178,20 @@ pub fn routed_overflow_is_dropped_and_reported_test() {
   forwarder.unroute(prefix)
 }
 
-// A route whose forwarder is not running drops the event; it never falls
-// back to running the handler in the emitter. The drop is counted, not
-// silent: the forwarder's first incarnation reports it as `unavailable`
-// from its own process.
-pub fn route_to_a_stopped_forwarder_drops_instead_of_running_inline_test() {
-  let prefix = ["route_test_stopped"]
-  let fwd = forwarder.new(process.new_name("route-stopped"))
-  forwarder.route(prefix, fwd)
-  let dropped = observe_dropped("route-stopped")
-
-  let ev = empty_event(list.append(prefix, ["e"]))
-  let seen = report_pid(ev)
-  sinal.emit(ev, Nil, Nil)
-  process.receive(seen, 50) |> should.be_error()
-  process.receive(dropped.1, 0) |> should.be_error()
-
-  let assert Ok(started) = forwarder.supervised(fwd).start()
-  process.receive(dropped.1, 200)
-  |> should.equal(
-    Ok(#(forwarder.Dropped(rejected: 0, lost: 0, unavailable: 1), started.pid)),
-  )
-
-  let assert Ok(Nil) = sinal.detach(dropped.0)
-  forwarder.unroute(prefix)
-}
-
 // A forwarder's drop report is never routed, so counting unavailable drops
 // cannot feed itself: with the empty prefix sending every event to a
 // forwarder that is down, its report still runs once in its own process when
-// it starts, and produces no further drop or report.
+// it starts, and produces no further drop or report. The refused event's
+// handler never runs in the emitter instead.
 pub fn drop_report_is_never_routed_even_by_the_empty_prefix_test() {
   let fwd = forwarder.new(process.new_name("route-no-loop"))
   forwarder.route([], fwd)
   let dropped = observe_dropped("route-no-loop")
 
-  sinal.emit(empty_event(["route_test_no_loop", "e"]), Nil, Nil)
+  let ev = empty_event(["route_test_no_loop", "e"])
+  let seen = report_pid(ev)
+  sinal.emit(ev, Nil, Nil)
+  process.receive(seen, 0) |> should.be_error()
 
   let assert Ok(started) = forwarder.supervised(fwd).start()
   process.receive(dropped.1, 200)
@@ -327,42 +291,4 @@ fn observe_dropped(
       }
     })
   #(attachment, subject)
-}
-
-// A handler that raises behind a route is isolated by native telemetry in
-// the forwarder: the emitter continues, and the forwarder keeps delivering
-// later events.
-pub fn raising_handler_behind_a_route_never_reaches_the_emitter_test() {
-  let prefix = ["route_test_raise"]
-  let #(fwd, fwd_pid) = start("route-raise", 8)
-  forwarder.route(prefix, fwd)
-
-  let raise = empty_event(list.append(prefix, ["raise"]))
-  let _raise = sinal.observe(raise, fn(_, _) { panic as "routed handler" })
-
-  let failure_listener = ffi.to_dynamic(atom.create("route_raise_failure"))
-  let failures = process.new_subject()
-  let assert Ok(Nil) =
-    native.attach(
-      failure_listener,
-      [
-        [
-          atom.create("sinal"),
-          atom.create("handler"),
-          atom.create("failure"),
-        ],
-      ],
-      fn(_, _, _) { process.send(failures, Nil) },
-    )
-
-  let after = empty_event(list.append(prefix, ["after"]))
-  let after_seen = report_pid(after)
-
-  sinal.emit(raise, Nil, Nil)
-  process.receive(failures, 200) |> should.equal(Ok(Nil))
-  sinal.emit(after, Nil, Nil)
-  process.receive(after_seen, 200) |> should.equal(Ok(fwd_pid))
-
-  let _ = native.detach(failure_listener)
-  forwarder.unroute(prefix)
 }

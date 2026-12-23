@@ -3,6 +3,7 @@ import gleam/int
 import gleam/list
 import gleam/otp/static_supervisor as supervisor
 import gleeunit/should
+import native
 import sinal
 import sinal/collector.{type Collector}
 import sinal/fields
@@ -36,9 +37,6 @@ fn handler_count(event: List(String)) -> Int
 
 @external(erlang, "collector_test_ffi", "terminate_child")
 fn terminate_child(supervisor: process.Pid) -> Nil
-
-@external(erlang, "owner_test_ffi", "janitor_pid")
-fn janitor() -> process.Pid
 
 @external(erlang, "owner_test_ffi", "await_down_received")
 fn await_down_received(pid: process.Pid, owner: process.Pid) -> Result(Nil, Nil)
@@ -125,7 +123,7 @@ pub fn stopping_the_collector_detaches_its_handlers_test() {
   handler_count(["collector_test", "stopped"]) |> should.equal(1)
 
   let assert Ok(pid) = process.named(running.name)
-  let janitor = janitor()
+  let assert Ok(janitor) = native.janitor()
   trace_receives(janitor)
   terminate_child(running.supervisor)
   let assert Ok(Nil) = await_down_received(janitor, pid)

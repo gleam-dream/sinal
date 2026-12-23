@@ -37,9 +37,10 @@
 ////   yet started, or mid-restart) is refused with `ForwarderUnavailable` and
 ////   counted as `unavailable`. Neither blocks or retries, and a routed event
 ////   never falls back to inline delivery.
-//// - **Per-producer FIFO, no global order.** A single producer's forwarded
-////   events run in the order it sent them. Interleaving across producers is
-////   unspecified, as it already is for native telemetry handler order.
+//// - **Per-producer FIFO, no global order.** A single producer's events run
+////   in the order it sent them to one forwarder, and its unrouted events in
+////   the order it emitted them. Order across producers, across routes or
+////   across a route change is unspecified.
 //// - **The forwarder is the handler's `self()`.** Handlers run inside the
 ////   forwarder process. Process-dictionary context on the producer is not
 ////   carried across the hop. A span is timed in the producer and its
@@ -69,10 +70,6 @@
 ////   boundary.** Admission is a single atomic increment-then-check: it
 ////   never admits past capacity, but under concurrent load it can reject a
 ////   send that would have fit under a different ordering.
-//// - **Routed ordering holds per route.** A producer's events that resolve
-////   to the same forwarder keep its send order, and so do its unrouted
-////   ones. Events split across routes, or across a route change, have no
-////   relative order.
 //// - **Routes are node-global, set-up-time values.** They live in
 ////   `persistent_term`: an emit reads them without locking, and a node with
 ////   no routes pays one lookup per `sinal.emit`. Changing a route is
@@ -101,13 +98,11 @@ import gleam/dynamic.{type Dynamic}
 import gleam/erlang/atom.{type Atom}
 import gleam/erlang/process
 import gleam/int
-import gleam/list
 import gleam/otp/actor
 import gleam/otp/supervision
 import gleam/result
 import sinal.{type Event}
-import sinal/fields.{type Fields}
-import sinal/internal/emit
+import sinal/fields
 import sinal/internal/ffi
 import sinal/internal/name as grammar
 import sinal/internal/route
@@ -179,20 +174,16 @@ fn new_counters() -> Counters
 @external(erlang, "sinal_forwarder_ffi", "shared_counters")
 fn shared_counters(name: process.Name(Message)) -> Counters
 
-@external(erlang, "sinal_forwarder_ffi", "add_get")
+@external(erlang, "atomics", "add_get")
 fn add_get(counters: Counters, index: Int, delta: Int) -> Int
 
-@external(erlang, "sinal_forwarder_ffi", "exchange")
+/// Sets a slot and returns its previous value, so a drain reads each count
+/// exactly once.
+@external(erlang, "atomics", "exchange")
 fn exchange(counters: Counters, index: Int, value: Int) -> Int
 
 @external(erlang, "sinal_forwarder_ffi", "decrement_floor")
 fn decrement_floor(counters: Counters, index: Int) -> Int
-
-@external(erlang, "erlang", "atom_to_binary")
-fn name_to_string(name: process.Name(a)) -> String
-
-@external(erlang, "sinal_ffi", "event_parts")
-fn event_parts(event: Event(m, d)) -> #(List(Atom), Fields(m), Fields(d))
 
 const in_flight_index = 1
 
@@ -302,15 +293,14 @@ fn handle_message(
 /// Emits the report directly, never through a route, so no route (not even
 /// `[]`) can send it back through a forwarder.
 fn emit_dropped(forwarder: Forwarder, dropped: Dropped) -> Nil {
-  let #(name, measurements, metadata) = event_parts(dropped_event())
-  ffi.telemetry_execute(
-    name,
-    fields.encode(measurements, dropped),
-    fields.encode(
-      metadata,
-      DroppedMetadata(forwarder: name_to_string(forwarder.name)),
-    ),
-  )
+  let #(name, measurements, metadata) =
+    sinal.encode_event(
+      dropped_event(),
+      dropped,
+      DroppedMetadata(forwarder: grammar.of_process(forwarder.name)),
+      caller: "sinal/forwarder",
+    )
+  ffi.telemetry_execute(name, measurements, metadata)
 }
 
 /// The `[sinal, forwarder, dropped]` event a forwarder emits from its own
@@ -350,23 +340,14 @@ pub fn emit(
   measurements: m,
   metadata: d,
 ) -> Result(Nil, Refusal) {
-  let #(name, measurement_fields, metadata_fields) = event_parts(event)
-  forward(
-    forwarder,
-    name,
-    emit.encode(
-      measurement_fields,
+  let #(name, raw_measurements, raw_metadata) =
+    sinal.encode_event(
+      event,
       measurements,
-      caller: "sinal/forwarder.emit",
-      event: fn() { name },
-    ),
-    emit.encode(
-      metadata_fields,
       metadata,
       caller: "sinal/forwarder.emit",
-      event: fn() { name },
-    ),
-  )
+    )
+  forward(forwarder, name, raw_measurements, raw_metadata)
 }
 
 /// Sends every `sinal.emit` event whose name starts with `prefix` through
@@ -380,10 +361,13 @@ pub fn emit(
 ///
 /// Panics when a segment of `prefix` breaks the name grammar.
 pub fn route(prefix: List(String), forwarder: Forwarder) -> Nil {
-  route.put(prefix_atoms(prefix, "sinal/forwarder.route"), fn(name, m, d) {
-    let _ = forward(forwarder, name, m, d)
-    Nil
-  })
+  route.put(
+    grammar.segments(prefix, caller: "sinal/forwarder.route"),
+    fn(name, m, d) {
+      let _ = forward(forwarder, name, m, d)
+      Nil
+    },
+  )
 }
 
 /// Removes the route of exactly `prefix`, if there is one. Events it
@@ -391,7 +375,7 @@ pub fn route(prefix: List(String), forwarder: Forwarder) -> Nil {
 /// delivery. Events already handed to its forwarder are still delivered
 /// there, so they can run after later, now synchronous, events.
 pub fn unroute(prefix: List(String)) -> Nil {
-  route.erase(prefix_atoms(prefix, "sinal/forwarder.unroute"))
+  route.erase(grammar.segments(prefix, caller: "sinal/forwarder.unroute"))
 }
 
 /// Describes a refusal for logs.
@@ -400,12 +384,6 @@ pub fn describe_refusal(refusal: Refusal) -> String {
     CapacityExceeded -> "the forwarder is at capacity"
     ForwarderUnavailable -> "the forwarder is not running"
   }
-}
-
-fn prefix_atoms(prefix: List(String), caller: String) -> List(Atom) {
-  list.map(prefix, fn(segment) {
-    grammar.to_atom(segment, caller:, what: "name segment")
-  })
 }
 
 fn forward(

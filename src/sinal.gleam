@@ -110,6 +110,7 @@ import gleam/erlang/process.{type Pid}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
 import gleam/string
 import sinal/diagnostic
 import sinal/fields.{type FieldError, type Fields}
@@ -171,22 +172,31 @@ pub fn metadata_fields(event: Event(m, d)) -> Fields(d) {
 /// `sinal/forwarder.route`. A routed event is handed to that forwarder and
 /// `emit` returns without waiting; when the forwarder is full or not
 /// running, the event is dropped and counted in the forwarder's
-/// `dropped_event`. Native telemetry catches callback errors, exits and
+/// `dropped_event`. Sinal catches callback errors, exits and
 /// throws; untrappable termination can still stop the executing process.
 /// Custom getters and encoders can raise before dispatch.
 pub fn emit(event: Event(m, d), measurements: m, metadata: d) -> Nil {
-  let raw_measurements =
-    emit.encode(
-      event.measurements,
-      measurements,
-      caller: "sinal.emit",
-      event: fn() { event.name },
-    )
-  let raw_metadata =
-    emit.encode(event.metadata, metadata, caller: "sinal.emit", event: fn() {
-      event.name
-    })
-  emit.dispatch(event.name, raw_measurements, raw_metadata)
+  let #(name, raw_measurements, raw_metadata) =
+    encode_event(event, measurements, metadata, caller: "sinal.emit")
+  emit.dispatch(name, raw_measurements, raw_metadata)
+}
+
+/// The native name and maps of one occurrence, for `emit` and the
+/// forwarder. An unlisted enum value is reported as a diagnostic that
+/// names `caller`.
+@internal
+pub fn encode_event(
+  event: Event(m, d),
+  measurements: m,
+  metadata: d,
+  caller caller: String,
+) -> #(List(Atom), Dynamic, Dynamic) {
+  let name = fn() { event.name }
+  #(
+    event.name,
+    emit.encode(event.measurements, measurements, caller:, event: name),
+    emit.encode(event.metadata, metadata, caller:, event: name),
+  )
 }
 
 /// Every diagnostic condition that occurred on this node, with its exact
@@ -220,7 +230,7 @@ pub type HandlerFailure(e) {
 
 /// Why a scope could not detach one of its handlers. The union is closed.
 pub type CleanupFailure {
-  /// The handler was no longer attached, for example because telemetry
+  /// The handler was no longer attached, for example because Sinal
   /// removed it after it failed.
   AlreadyDetached
   /// Detaching raised; `description` is for logs.
@@ -233,8 +243,7 @@ pub opaque type Subscription {
   Subscription(
     id: Option(String),
     label: Option(String),
-    names: List(List(Atom)),
-    callback: fn(List(Atom), Dynamic, Dynamic) -> Nil,
+    callbacks: List(#(List(Atom), fn(Dynamic, Dynamic) -> Nil)),
   )
 }
 
@@ -246,7 +255,8 @@ pub opaque type Subscription {
 /// count in `diagnostics`); the handler stays attached. A handler
 /// crash removes it and emits `[sinal, handler, failure]`.
 pub fn observe(event: Event(m, d), run: fn(m, d) -> Nil) -> Attachment {
-  install_fresh(subscription(event, run), "sinal.observe")
+  let assert Ok(attachment) = attach(subscription(event, run))
+  attachment
 }
 
 /// `observe` with a label that names the handler in `handlers`, as
@@ -264,17 +274,9 @@ pub fn observe_labelled(
   label: String,
   run: fn(m, d) -> Nil,
 ) -> Attachment {
-  install_fresh(
-    subscription(event, run) |> with_label(label),
-    "sinal.observe_labelled",
-  )
-}
-
-fn install_fresh(subscription: Subscription, caller: String) -> Attachment {
-  case attach(subscription) {
-    Ok(attachment) -> attachment
-    Error(error) -> panic as { caller <> ": " <> describe_attach_error(error) }
-  }
+  let assert Ok(attachment) =
+    attach(subscription(event, run) |> with_label(label))
+  attachment
 }
 
 /// Describes an infallible handler of one event. When a native map does
@@ -325,7 +327,8 @@ pub fn handler(
     [] -> panic as "sinal.handler: no events"
     _ -> Nil
   }
-  case first_repeated(list.map(events, fn(event) { event.name }), []) {
+  let names = list.map(events, fn(event) { event.name })
+  case grammar.first_repeated(names) {
     Ok(repeated) ->
       panic as {
         "sinal.handler: event "
@@ -334,11 +337,13 @@ pub fn handler(
       }
     Error(Nil) -> Nil
   }
-  let names = list.map(events, fn(event) { event.name })
-  let callback = fn(name, raw_measurements, raw_metadata) {
-    dispatch(name, raw_measurements, raw_metadata, events, run, on_failure)
-  }
-  Subscription(id: None, label: None, names:, callback:)
+  let callbacks =
+    list.map(events, fn(event) {
+      #(event.name, fn(raw_measurements, raw_metadata) {
+        dispatch(event, raw_measurements, raw_metadata, run, on_failure)
+      })
+    })
+  Subscription(id: None, label: None, callbacks:)
 }
 
 /// Gives the handler a stable id instead of a fresh one, as `attach`
@@ -386,7 +391,7 @@ pub fn with_label(subscription: Subscription, label: String) -> Subscription {
 /// attach re-raises, leaving no handler and the id free, and a handler is
 /// never installed later for it.
 pub fn attach(subscription: Subscription) -> Result(Attachment, AttachError) {
-  let Subscription(id:, label:, names:, callback:) = subscription
+  let Subscription(id:, label:, callbacks:) = subscription
   let raw_id = case id, label {
     Some(id), _ -> ffi.to_dynamic(id)
     None, Some(label) -> ffi.labelled_handler_id(label)
@@ -394,7 +399,7 @@ pub fn attach(subscription: Subscription) -> Result(Attachment, AttachError) {
   }
   let owner = process.self()
   let token = ffi.new_token()
-  case subscribers_attach(raw_id, names, owner, token, callback), id {
+  case subscribers_attach(raw_id, callbacks, owner, token), id {
     Ok(Nil), _ -> {
       janitor.watch_owner(owner)
       Ok(Attachment(raw_id, token))
@@ -418,36 +423,53 @@ pub fn attach(subscription: Subscription) -> Result(Attachment, AttachError) {
 pub fn attach_all(
   subscriptions: List(Subscription),
 ) -> Result(List(Attachment), SubscriptionScopeError) {
-  attach_each(subscriptions, 0, [], [])
+  use attached <- result.map(
+    attach_each(subscriptions, 0, [], on_exception_cleanup_failure: fn(_) {
+      Nil
+    }),
+  )
+  list.reverse(attached) |> list.map(fn(entry) { entry.1 })
 }
 
+/// Attaches each subscription in order and returns the attachments with
+/// their indexes, newest first. A refused or raising attach detaches the
+/// earlier ones.
 fn attach_each(
   subscriptions: List(Subscription),
   index: Int,
-  cleanups: List(#(Int, fn() -> Result(Nil, Nil))),
-  attachments: List(Attachment),
-) -> Result(List(Attachment), SubscriptionScopeError) {
+  attached: List(#(Int, Attachment)),
+  on_exception_cleanup_failure reporter: fn(SubscriptionCleanupFailure) -> Nil,
+) -> Result(List(#(Int, Attachment)), SubscriptionScopeError) {
   case subscriptions {
-    [] -> Ok(list.reverse(attachments))
+    [] -> Ok(attached)
     [subscription, ..rest] ->
-      case ffi_acquire_subscription(fn() { attach(subscription) }) {
-        Acquired(Ok(attachment)) ->
+      case capture_work(fn() { attach(subscription) }) {
+        Returned(Ok(attachment)) ->
           attach_each(
             rest,
             index + 1,
-            [#(index, fn() { detach(attachment) }), ..cleanups],
-            [attachment, ..attachments],
+            [#(index, attachment), ..attached],
+            on_exception_cleanup_failure: reporter,
           )
-        Acquired(Error(error)) ->
+        Returned(Error(error)) ->
           Error(SubscriptionAttachFailed(
             index,
             error,
-            cleanup_subscriptions(cleanups),
+            cleanup_subscriptions(cleanups(attached)),
           ))
-        AcquisitionRaised(exception) ->
-          cleanup_and_reraise(cleanups, fn(_) { Nil }, exception)
+        Raised(exception) ->
+          cleanup_and_reraise(cleanups(attached), reporter, exception)
       }
   }
+}
+
+fn cleanups(
+  attached: List(#(Int, Attachment)),
+) -> List(#(Int, fn() -> Result(Nil, Nil))) {
+  list.map(attached, fn(entry) {
+    let #(index, attachment) = entry
+    #(index, fn() { detach(attachment) })
+  })
 }
 
 /// Removes a handler. Any process can detach it, not only its owner.
@@ -464,10 +486,9 @@ pub fn detach(attachment: Attachment) -> Result(Nil, Nil) {
 @external(erlang, "sinal_subscribers_ffi", "attach")
 fn subscribers_attach(
   id: Dynamic,
-  names: List(List(Atom)),
+  callbacks: List(#(List(Atom), fn(Dynamic, Dynamic) -> Nil)),
   owner: Pid,
   token: ffi.Token,
-  callback: fn(List(Atom), Dynamic, Dynamic) -> Nil,
 ) -> Result(Nil, Nil)
 
 @external(erlang, "sinal_subscribers_ffi", "detach")
@@ -577,17 +598,14 @@ pub fn with_subscriptions(
   plan: SubscriptionPlan,
   work: fn() -> a,
 ) -> Result(SubscriptionCompletion(a), SubscriptionScopeError) {
-  case
-    acquire_subscriptions(plan.entries, 0, [], plan.exception_cleanup_reporter)
-  {
-    Ok(cleanups) ->
-      Ok(ffi_with_subscription_scope(
-        work,
-        cleanups,
-        plan.exception_cleanup_reporter,
-      ))
-    Error(error) -> Error(error)
-  }
+  let reporter = plan.exception_cleanup_reporter
+  use attached <- result.map(attach_each(
+    plan.entries,
+    0,
+    [],
+    on_exception_cleanup_failure: reporter,
+  ))
+  ffi_with_subscription_scope(work, cleanups(attached), reporter)
 }
 
 /// Describes an attach failure for logs.
@@ -650,53 +668,31 @@ pub fn describe_scope_error(error: SubscriptionScopeError) -> String {
 fn name_atoms(name: List(String), caller: String) -> List(Atom) {
   case name {
     [] -> panic as { caller <> ": the event name is empty" }
-    _ ->
-      list.map(name, fn(segment) {
-        grammar.to_atom(segment, caller:, what: "name segment")
-      })
-  }
-}
-
-fn first_repeated(
-  names: List(List(Atom)),
-  seen: List(List(Atom)),
-) -> Result(List(Atom), Nil) {
-  case names {
-    [] -> Error(Nil)
-    [name, ..rest] ->
-      case list.contains(seen, name) {
-        True -> Ok(name)
-        False -> first_repeated(rest, [name, ..seen])
-      }
+    _ -> grammar.segments(name, caller:)
   }
 }
 
 fn dispatch(
-  event_name: List(Atom),
+  event: Event(m, d),
   raw_measurements: Dynamic,
   raw_metadata: Dynamic,
-  events: List(Event(m, d)),
   run: fn(Event(m, d), m, d) -> Result(Nil, e),
   on_failure: fn(Event(m, d), HandlerFailure(e)) -> Nil,
 ) -> Nil {
-  case list.find(events, fn(event) { event.name == event_name }) {
-    Error(Nil) -> ffi.raise_callback_failure("unrecognized_event_descriptor")
-    Ok(event) ->
-      // A decode failure skips this one invocation. Raising would make
-      // telemetry detach the handler for good, losing every later event.
-      case fields.decode(event.measurements, raw_measurements) {
-        Error(error) -> on_failure(event, MalformedMeasurements(error))
-        Ok(measurements) ->
-          case fields.decode(event.metadata, raw_metadata) {
-            Error(error) -> on_failure(event, MalformedMetadata(error))
-            Ok(metadata) ->
-              case run(event, measurements, metadata) {
-                Ok(Nil) -> Nil
-                Error(error) -> {
-                  on_failure(event, HandlerReturned(error))
-                  ffi.raise_callback_failure("handler_returned_error")
-                }
-              }
+  // A decode failure skips this one invocation. Raising would remove
+  // the handler for good, losing every later event.
+  case fields.decode(event.measurements, raw_measurements) {
+    Error(error) -> on_failure(event, MalformedMeasurements(error))
+    Ok(measurements) ->
+      case fields.decode(event.metadata, raw_metadata) {
+        Error(error) -> on_failure(event, MalformedMetadata(error))
+        Ok(metadata) ->
+          case run(event, measurements, metadata) {
+            Ok(Nil) -> Nil
+            Error(error) -> {
+              on_failure(event, HandlerReturned(error))
+              ffi.raise_callback_failure("handler_returned_error")
+            }
           }
       }
   }
@@ -704,15 +700,13 @@ fn dispatch(
 
 type BeamException
 
-type Acquisition(a) {
-  Acquired(a)
-  AcquisitionRaised(BeamException)
+type Captured(a) {
+  Returned(a)
+  Raised(BeamException)
 }
 
-@external(erlang, "sinal_scope_ffi", "acquire_subscription")
-fn ffi_acquire_subscription(
-  acquire: fn() -> Result(Attachment, AttachError),
-) -> Acquisition(Result(Attachment, AttachError))
+@external(erlang, "sinal_scope_ffi", "capture_work")
+fn capture_work(work: fn() -> a) -> Captured(a)
 
 @external(erlang, "sinal_scope_ffi", "cleanup_and_reraise")
 fn cleanup_and_reraise(
@@ -732,32 +726,3 @@ fn ffi_with_subscription_scope(
   cleanups: List(#(Int, fn() -> Result(Nil, Nil))),
   on_cleanup_failure: fn(SubscriptionCleanupFailure) -> Nil,
 ) -> SubscriptionCompletion(a)
-
-fn acquire_subscriptions(
-  subscriptions: List(Subscription),
-  index: Int,
-  cleanups: List(#(Int, fn() -> Result(Nil, Nil))),
-  on_exception_cleanup_failure: fn(SubscriptionCleanupFailure) -> Nil,
-) -> Result(List(#(Int, fn() -> Result(Nil, Nil))), SubscriptionScopeError) {
-  case subscriptions {
-    [] -> Ok(cleanups)
-    [subscription, ..rest] ->
-      case ffi_acquire_subscription(fn() { attach(subscription) }) {
-        Acquired(Ok(attachment)) ->
-          acquire_subscriptions(
-            rest,
-            index + 1,
-            [#(index, fn() { detach(attachment) }), ..cleanups],
-            on_exception_cleanup_failure,
-          )
-        Acquired(Error(error)) ->
-          Error(SubscriptionAttachFailed(
-            index,
-            error,
-            cleanup_subscriptions(cleanups),
-          ))
-        AcquisitionRaised(exception) ->
-          cleanup_and_reraise(cleanups, on_exception_cleanup_failure, exception)
-      }
-  }
-}

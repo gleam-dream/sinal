@@ -1,26 +1,21 @@
 -module(sinal_ffi).
 
 -export([
-    empty_map/0,
-    map_put/3,
     map_lookup/2,
-    is_native_map/1,
     is_missing_marker/1,
-    new_token/0,
     telemetry_execute/3,
     raise_callback_failure/1,
     span/4,
-    convert_native_time/2,
     unique_handler_id/0,
     labelled_handler_id/1,
     unique_correlation/0,
     sha256_hex/1,
-    event_parts/1,
     identity/1,
     is_decoding/0,
     decoding/1,
     log_warning/1,
     count_diagnostic/2,
+    create_once/2,
     diagnostics/0
 ]).
 
@@ -45,12 +40,6 @@ decoding(Decode) ->
             end
     end.
 
-empty_map() ->
-    #{}.
-
-map_put(Map, Key, Value) ->
-    Map#{Key => Value}.
-
 map_lookup(Map, Key) when is_map(Map) ->
     case Map of
         #{Key := Value} -> {present, Value};
@@ -59,16 +48,9 @@ map_lookup(Map, Key) when is_map(Map) ->
 map_lookup(_, _) ->
     not_a_map.
 
-is_native_map(Term) ->
-    is_map(Term).
-
 is_missing_marker(nil) -> true;
 is_missing_marker(undefined) -> true;
 is_missing_marker(_) -> false.
-
-%% A token that names one registration: no other attach gets the same one.
-new_token() ->
-    make_ref().
 
 telemetry_execute(EventName, Measurements, Metadata) ->
     telemetry:execute(EventName, Measurements, Metadata),
@@ -115,10 +97,7 @@ span(EventPrefix, StartMetadata, SpanFun, Dispatch) ->
             erlang:raise(Class, Reason, Stacktrace)
     end.
 
-merge_context(#{telemetry_span_context := _} = Metadata, _Context) -> Metadata;
 merge_context(Metadata, Context) -> Metadata#{telemetry_span_context => Context}.
-
-convert_native_time(Value, Unit) -> erlang:convert_time_unit(Value, native, Unit).
 
 unique_handler_id() ->
     {sinal_handler, erlang:unique_integer([positive])}.
@@ -138,44 +117,43 @@ unique_correlation() ->
 sha256_hex(Value) ->
     binary:encode_hex(crypto:hash(sha256, Value), lowercase).
 
-%% The name and codecs of a `sinal.Event`, for the forwarder, which encodes
-%% an event without going through `sinal.emit`'s routes.
-event_parts({event, Name, Measurements, Metadata}) ->
-    {Name, Measurements, Metadata}.
-
 log_warning(Message) ->
     logger:warning("~ts", [Message], #{domain => [sinal]}),
     nil.
 
 %% Counts one occurrence of a diagnostic condition for an event name and
-%% returns the new total. The counter is created on first use and kept in
-%% `persistent_term` for the life of the node. Kinds are a closed set and
-%% names come from source, so the keys are bounded. Storing a new key does
-%% not trigger the global scan that replacing one does; the node-local lock
-%% stops two first occurrences from replacing each other's counter.
+%% returns the new total. Kinds are a closed set and names come from
+%% source, so the keys are bounded.
 count_diagnostic(Kind, Name) ->
-    Key = {sinal_diagnostic, Kind, Name},
-    Counter =
-        case persistent_term:get(Key, undefined) of
-            undefined ->
-                global:trans(
-                    {Key, self()},
-                    fun() ->
-                        case persistent_term:get(Key, undefined) of
-                            undefined ->
-                                New = atomics:new(1, [{signed, false}]),
-                                persistent_term:put(Key, New),
-                                New;
-                            Existing ->
-                                Existing
-                        end
-                    end,
-                    [node()]
-                );
-            Existing ->
-                Existing
-        end,
+    Counter = create_once({sinal_diagnostic, Kind, Name}, fun() ->
+        atomics:new(1, [{signed, false}])
+    end),
     atomics:add_get(Counter, 1, 1).
+
+%% The value under Key in `persistent_term`, made by Create on first use and
+%% kept for the life of the node. Storing a new key does not trigger the
+%% global scan that replacing one does; the node-local lock stops two first
+%% uses from replacing each other's value.
+create_once(Key, Create) ->
+    case persistent_term:get(Key, undefined) of
+        undefined ->
+            global:trans(
+                {Key, self()},
+                fun() ->
+                    case persistent_term:get(Key, undefined) of
+                        undefined ->
+                            Value = Create(),
+                            persistent_term:put(Key, Value),
+                            Value;
+                        Value ->
+                            Value
+                    end
+                end,
+                [node()]
+            );
+        Value ->
+            Value
+    end.
 
 %% Every diagnostic counter with its current total, sorted by event name and
 %% then kind. Reading scans the node's persistent terms; it is meant for an

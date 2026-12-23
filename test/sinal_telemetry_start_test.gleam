@@ -10,7 +10,6 @@ pub fn attach_starts_the_telemetry_application_test() {
   run_in_fresh_vm()
   |> should.equal(Report(
     running_at_start: False,
-    emit_without_telemetry: True,
     observed: Ok(1),
     running_after_observe: True,
     detach_after_stop: Ok(Nil),

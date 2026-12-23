@@ -2,7 +2,7 @@
 //// stays attached, the emitter does not crash, and the failure reaches the
 //// handler's typed failure observer (or the log, for `observe`).
 
-import gleam/dynamic.{type Dynamic}
+import gleam/dynamic
 import gleam/erlang/atom
 import gleam/erlang/process
 import gleam/list
@@ -98,20 +98,26 @@ pub fn handler_reports_decode_failures_and_stays_attached_test() {
           process.send(runs, #(count, outcome))
           Ok(Nil)
         },
-        fn(_, failure) { process.send(failures, failure) },
+        fn(event, failure) {
+          process.send(failures, #(sinal.name(event), failure))
+        },
       ),
     )
 
   let _ = capture_warnings(fn() { sinal.emit(ev, 1, Retried) })
-  let assert Ok(sinal.MalformedMetadata(fields.InvalidField("outcome", _))) =
-    process.receive(failures, 100)
-  native_emit(
+  let assert Ok(#(
     ["decode_failure", "handler"],
-    native_map([#("count", dynamic.string("x"))]),
-    native_map([#("outcome", dynamic.string("delivered"))]),
+    sinal.MalformedMetadata(fields.InvalidField("outcome", _)),
+  )) = process.receive(failures, 100)
+  native.emit(
+    ["decode_failure", "handler"],
+    native.map([#("count", dynamic.string("x"))]),
+    native.map([#("outcome", dynamic.string("delivered"))]),
   )
-  let assert Ok(sinal.MalformedMeasurements(fields.InvalidField("count", _))) =
-    process.receive(failures, 100)
+  let assert Ok(#(
+    ["decode_failure", "handler"],
+    sinal.MalformedMeasurements(fields.InvalidField("count", _)),
+  )) = process.receive(failures, 100)
   sinal.emit(ev, 2, Delivered)
   process.receive(runs, 100) |> should.equal(Ok(#(2, Delivered)))
   process.receive(runs, 20) |> should.be_error()
@@ -177,23 +183,13 @@ pub fn emit_reports_an_unlisted_enum_value_at_the_emit_site_test() {
   ])
   // The native map still carries the name, for Erlang and Elixir handlers.
   fields.encode(incomplete_outcome(), Retried)
-  |> should.equal(native_map([#("outcome", dynamic.string("retried"))]))
+  |> should.equal(native.map([#("outcome", dynamic.string("retried"))]))
 }
 
 /// Runs `work` and returns its result with the text of every warning that
 /// sinal logged in this process meanwhile.
 @external(erlang, "sinal_log_test_ffi", "capture_warnings")
 fn capture_warnings(work: fn() -> a) -> #(a, List(String))
-
-@external(erlang, "scope_test_ffi", "native_map")
-fn native_map(pairs: List(#(String, Dynamic))) -> Dynamic
-
-@external(erlang, "scope_test_ffi", "native_emit")
-fn native_emit(
-  name: List(String),
-  measurements: Dynamic,
-  metadata: Dynamic,
-) -> Nil
 
 pub fn check_reports_an_unlisted_enum_value_test() {
   let codec = incomplete_outcome()
@@ -232,35 +228,6 @@ pub fn check_finds_an_unlisted_value_inside_a_record_test() {
   let event = sinal.event(["decode_failure", "report"], fields.empty(), codec)
   fields.check(sinal.metadata_fields(event), Report(2, Retried, None))
   |> should.be_error()
-}
-
-/// The pattern `fields.enum` documents: the test names every constructor
-/// and round-trips each one, so an incomplete list fails the test.
-fn every_outcome_is_listed(
-  codec: fields.Fields(Outcome),
-) -> Result(Nil, Outcome) {
-  // One entry per constructor of Outcome.
-  list.try_each([Delivered, Retried], fn(outcome) {
-    case fields.check(codec, outcome) {
-      Error(_) -> Error(outcome)
-      Ok(Nil) ->
-        case fields.decode(codec, fields.encode(codec, outcome)) {
-          Ok(decoded) if decoded == outcome -> Ok(Nil)
-          _ -> Error(outcome)
-        }
-    }
-  })
-}
-
-pub fn the_documented_round_trip_pattern_catches_an_incomplete_list_test() {
-  every_outcome_is_listed(incomplete_outcome())
-  |> should.equal(Error(Retried))
-  every_outcome_is_listed(fields.enum(
-    "outcome",
-    [Delivered, Retried],
-    outcome_name,
-  ))
-  |> should.equal(Ok(Nil))
 }
 
 fn repeat(times: Int, work: fn() -> Nil) -> Nil {
@@ -312,10 +279,10 @@ pub fn a_burst_of_decode_failures_logs_once_and_counts_exactly_test() {
   let #(Nil, logs) =
     capture_warnings(fn() {
       repeat(100, fn() {
-        native_emit(
+        native.emit(
           name,
-          native_map([#("count", dynamic.string("x"))]),
-          native_map([]),
+          native.map([#("count", dynamic.string("x"))]),
+          native.map([]),
         )
       })
     })

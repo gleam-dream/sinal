@@ -27,7 +27,7 @@
 ////   })
 //// ```
 ////
-//// Native telemetry measures the timing fields; `duration_in`,
+//// The timing fields are in native time units; `duration_in`,
 //// `system_time_in` and `monotonic_time_in` read them in an explicit
 //// `TimeUnit`. The producer measures the span: it reads the clocks, runs
 //// the work and re-raises its exception. Each of the three events then
@@ -92,25 +92,25 @@ pub type ExceptionKind {
   ExceptionThrow
 }
 
-@external(erlang, "sinal_ffi", "convert_native_time")
-fn convert_native_time(value: Int, unit: TimeUnit) -> Int
+@external(erlang, "erlang", "convert_time_unit")
+fn convert_time_unit(value: Int, from: TimeUnit, to: TimeUnit) -> Int
 
 /// Converts a native span duration to `unit`.
 pub fn duration_in(duration: NativeDuration, unit: TimeUnit) -> Int {
   let NativeDuration(value) = duration
-  convert_native_time(value, unit)
+  convert_time_unit(value, Native, unit)
 }
 
 /// Converts a native system timestamp to `unit`.
 pub fn system_time_in(time: SystemTime, unit: TimeUnit) -> Int {
   let SystemTime(value) = time
-  convert_native_time(value, unit)
+  convert_time_unit(value, Native, unit)
 }
 
 /// Converts a native monotonic timestamp to `unit`.
 pub fn monotonic_time_in(time: MonotonicTime, unit: TimeUnit) -> Int {
   let MonotonicTime(value) = time
-  convert_native_time(value, unit)
+  convert_time_unit(value, Native, unit)
 }
 
 /// The exception reason as a native term, which may be any BEAM value.
@@ -191,14 +191,7 @@ pub fn define(
 ) -> Span(start_metadata, extra_measurements, stop_metadata) {
   case name {
     [] -> panic as "sinal/span.define: the span name is empty"
-    _ ->
-      list.each(name, fn(segment) {
-        grammar.to_atom(
-          segment,
-          caller: "sinal/span.define",
-          what: "name segment",
-        )
-      })
+    _ -> grammar.segments(name, caller: "sinal/span.define")
   }
   reject_reserved(stop_measurements, "stop measurement", [
     "duration", "monotonic_time",

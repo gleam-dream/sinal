@@ -5,12 +5,13 @@
 //// callbacks that raise.
 
 import gleam/dynamic.{type Dynamic}
-import gleam/erlang/atom.{type Atom}
+import gleam/erlang/atom
 import gleam/erlang/process.{type Pid}
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
 import gleeunit/should
+import native
 import sinal
 import sinal/fields
 import sinal/internal/janitor
@@ -36,16 +37,6 @@ fn await_holder_restart(holder: Pid) -> Nil
 @external(erlang, "subscriber_table_test_ffi", "restart_sinal")
 fn restart_sinal() -> Nil
 
-@external(erlang, "subscriber_table_test_ffi", "native_attach")
-fn native_attach(
-  id: Dynamic,
-  events: List(List(Atom)),
-  callback: fn(List(Atom), Dynamic, Dynamic) -> Nil,
-) -> Result(Nil, Nil)
-
-@external(erlang, "subscriber_table_test_ffi", "native_detach")
-fn native_detach(id: Dynamic) -> Result(Nil, Nil)
-
 @external(erlang, "subscriber_table_test_ffi", "failure_record")
 fn failure_record(
   measurements: Dynamic,
@@ -63,37 +54,8 @@ fn capture(work: fn() -> a) -> Captured(a)
 @external(erlang, "subscriber_table_test_ffi", "gather")
 fn gather(count: Int, work: fn() -> a) -> #(List(a), List(Pid))
 
-@external(erlang, "owner_test_ffi", "janitor")
-fn janitor_pid() -> Result(Pid, Nil)
-
-@external(erlang, "owner_test_ffi", "suspend")
-fn suspend(pid: Pid) -> Nil
-
-@external(erlang, "owner_test_ffi", "resume")
-fn resume(pid: Pid) -> Nil
-
-@external(erlang, "owner_test_ffi", "kill_and_await")
-fn kill_and_await(pid: Pid) -> Nil
-
 @external(erlang, "sinal_ffi", "identity")
 fn to_dynamic(value: a) -> Dynamic
-
-fn counting(event: sinal.Event(Int, Nil), seen: process.Subject(Int)) {
-  sinal.subscription(event, fn(n, _) { process.send(seen, n) })
-}
-
-/// Spawns a process that attaches `subscription`, reports ready and waits.
-fn owner_of(subscription: sinal.Subscription) -> Pid {
-  let ready = process.new_subject()
-  let owner =
-    process.spawn_unlinked(fn() {
-      let assert Ok(_) = sinal.attach(subscription)
-      process.send(ready, Nil)
-      process.sleep_forever()
-    })
-  let assert Ok(Nil) = process.receive(ready, 1000)
-  owner
-}
 
 fn listed(id: String) -> Bool {
   list.any(sinal.handlers(), fn(handler) { handler.name == sinal.StableId(id) })
@@ -117,7 +79,7 @@ pub fn an_attach_to_a_bridged_event_does_not_wait_for_a_stuck_handler_table_test
   let first = sinal.observe(event, fn(n, _) { process.send(first_seen, n) })
 
   suspend_handler_table()
-  let second = sinal.attach(counting(event, second_seen))
+  let second = sinal.attach(native.counting(event, second_seen))
   sinal.emit(event, 1, Nil)
   resume_handler_table()
 
@@ -136,7 +98,7 @@ pub fn a_failed_bridge_attach_never_runs_and_a_retry_attaches_test() {
   let event = sinal.event(name, fields.int("n"), fields.empty())
   let seen = process.new_subject()
   let subscription =
-    counting(event, seen) |> sinal.with_id("subscriber_table_stuck_new")
+    native.counting(event, seen) |> sinal.with_id("subscriber_table_stuck_new")
 
   suspend_handler_table()
   let outcome = capture(fn() { sinal.attach(subscription) })
@@ -170,14 +132,14 @@ pub fn a_killed_owners_callback_never_runs_before_cleanup_test() {
       fields.empty(),
     )
   let seen = process.new_subject()
-  let assert Ok(janitor) = janitor_pid()
-  suspend(janitor)
-  let owner = owner_of(counting(event, seen))
-  kill_and_await(owner)
+  let assert Ok(janitor) = native.janitor()
+  native.suspend(janitor)
+  let owner = native.owner_of(native.counting(event, seen))
+  native.kill_and_await(owner)
 
   sinal.emit(event, 1, Nil)
   let delivered = process.receive(seen, 0)
-  resume(janitor)
+  native.resume(janitor)
 
   delivered |> should.equal(Error(Nil))
   janitor.sweep()
@@ -196,8 +158,8 @@ pub fn an_owner_exit_is_cleaned_up_while_the_handler_table_is_stuck_test() {
   let seen = process.new_subject()
   let keep = sinal.observe(event, fn(_, _) { Nil })
   suspend_handler_table()
-  let owner = owner_of(counting(event, seen))
-  kill_and_await(owner)
+  let owner = native.owner_of(native.counting(event, seen))
+  native.kill_and_await(owner)
   janitor.sweep()
   let left = owned_by(owner)
   resume_handler_table()
@@ -209,6 +171,10 @@ pub fn an_owner_exit_is_cleaned_up_while_the_handler_table_is_stuck_test() {
 // The tables outlive their holder: the supervisor inherits them, and every
 // subscription keeps delivering across the holder's restart.
 pub fn a_restarted_holder_keeps_every_subscription_test() {
+  // Sinal's supervisor gives up after three restarts within about five
+  // seconds, and other tests kill the janitor. A new supervisor counts from
+  // zero, however soon after them this test runs.
+  restart_sinal()
   let event =
     sinal.event(["subscriber_table", "holder"], fields.int("n"), fields.empty())
   let seen = process.new_subject()
@@ -232,7 +198,7 @@ pub fn the_sweep_reattaches_a_bridge_detached_from_outside_test() {
   let name = ["subscriber_table", "healed"]
   let event = sinal.event(name, fields.int("n"), fields.empty())
   let seen = process.new_subject()
-  let attachment = sinal.attach(counting(event, seen))
+  let attachment = sinal.attach(native.counting(event, seen))
   let assert Ok(attachment) = attachment
   detach_bridge(name)
   sinal.emit(event, 1, Nil)
@@ -256,7 +222,7 @@ pub fn a_raising_callback_is_removed_and_reported_test() {
   let failures = process.new_subject()
   let listener = to_dynamic("subscriber_table_failure_listener")
   let assert Ok(Nil) =
-    native_attach(
+    native.attach(
       listener,
       [[atom.create("sinal"), atom.create("handler"), atom.create("failure")]],
       fn(_, measurements, metadata) {
@@ -295,7 +261,7 @@ pub fn a_raising_callback_is_removed_and_reported_test() {
   process.receive(seen, 0) |> should.equal(Ok(2))
   sinal.detach(failing) |> should.equal(Error(Nil))
   sinal.detach(survivor) |> should.equal(Ok(Nil))
-  let assert Ok(Nil) = native_detach(listener)
+  let assert Ok(Nil) = native.detach(listener)
 }
 
 // Many processes attach one stable id at once: exactly one holds it.
@@ -308,7 +274,7 @@ pub fn concurrent_attaches_of_one_id_admit_exactly_one_test() {
     )
   let seen = process.new_subject()
   let subscription =
-    counting(event, seen) |> sinal.with_id("subscriber_table_contended")
+    native.counting(event, seen) |> sinal.with_id("subscriber_table_contended")
   let #(outcomes, attachers) = gather(32, fn() { sinal.attach(subscription) })
 
   list.count(outcomes, fn(outcome) {
@@ -328,7 +294,7 @@ pub fn concurrent_attaches_of_one_id_admit_exactly_one_test() {
   sinal.emit(event, 1, Nil)
   process.receive(seen, 0) |> should.equal(Ok(1))
   process.receive(seen, 0) |> should.equal(Error(Nil))
-  list.each(attachers, kill_and_await)
+  list.each(attachers, native.kill_and_await)
   janitor.sweep()
   listed("subscriber_table_contended") |> should.be_false
 }
@@ -402,7 +368,7 @@ pub fn an_attach_across_a_sinal_restart_leaves_no_hidden_subscription_test() {
   let event = sinal.event(name, fields.int("n"), fields.empty())
   let seen = process.new_subject()
   let subscription =
-    counting(event, seen) |> sinal.with_id("subscriber_table_restarted")
+    native.counting(event, seen) |> sinal.with_id("subscriber_table_restarted")
   let reported = process.new_subject()
   suspend_handler_table()
   let attacher =
@@ -415,7 +381,7 @@ pub fn an_attach_across_a_sinal_restart_leaves_no_hidden_subscription_test() {
     Ok(Nil) -> Nil
     Error(early) -> {
       resume_handler_table()
-      kill_and_await(attacher)
+      native.kill_and_await(attacher)
       panic as {
         "the attach ended before its reservation was listed: "
         <> string.inspect(early)
@@ -433,7 +399,7 @@ pub fn an_attach_across_a_sinal_restart_leaves_no_hidden_subscription_test() {
   listed("subscriber_table_restarted") |> should.be_false
   sinal.emit(event, 1, Nil)
   process.receive(seen, 0) |> should.equal(Error(Nil))
-  kill_and_await(attacher)
+  native.kill_and_await(attacher)
 }
 
 /// Waits up to about `attempts` milliseconds for `id` to be listed. Returns

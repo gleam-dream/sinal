@@ -203,7 +203,7 @@ pub fn enum(key: String, values: List(a), name: fn(a) -> String) -> Fields(a) {
         "sinal/fields.enum: key " <> string.inspect(key) <> " has no values"
       }
   }
-  case first_duplicate(names, []) {
+  case grammar.first_repeated(names) {
     Ok(duplicate) ->
       panic as {
         "sinal/fields.enum: key "
@@ -490,7 +490,7 @@ fn single(
   let plan =
     Plan(
       keys: [native_key],
-      write: fn(value, map) { ffi.map_put(map, native_key, encode(value)) },
+      write: fn(value, map) { ffi.map_put(native_key, encode(value), map) },
       check: None,
       placeholder:,
     )
@@ -514,18 +514,4 @@ fn zero(decoder: decode.Decoder(a)) -> a {
   let assert Ok(value) =
     decode.run(dynamic.nil(), decode.map_errors(decoder, fn(_) { [] }))
   value
-}
-
-fn first_duplicate(
-  names: List(String),
-  seen: List(String),
-) -> Result(String, Nil) {
-  case names {
-    [] -> Error(Nil)
-    [name, ..rest] ->
-      case list.contains(seen, name) {
-        True -> Ok(name)
-        False -> first_duplicate(rest, [name, ..seen])
-      }
-  }
 }
