@@ -3,6 +3,7 @@
 
   inputs = {
     design-layer.url = "github:lostbean/design-layer/main";
+    design-layer.inputs.flake-utils.follows = "flake-utils";
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     flake-utils.url = "github:numtide/flake-utils";
     treefmt-nix.url = "github:numtide/treefmt-nix";

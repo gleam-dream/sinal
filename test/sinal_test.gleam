@@ -1530,8 +1530,14 @@ pub fn overlapping_subscriptions_order_independent_test() {
   msg_c |> should.equal(#("handler_2", ["overlap", "ev2"]))
   process.receive(delivery_subject, 50) |> should.be_error()
 
-  sinal.detach(att1) |> should.equal(Ok(Nil))
+  // Detaching one attachment removes its handler from every event it names.
   sinal.detach(att2) |> should.equal(Ok(Nil))
+  sinal.emit(ev2, Nil, Nil)
+  sinal.emit(ev1, Nil, Nil)
+  process.receive(delivery_subject, 0)
+  |> should.equal(Ok(#("handler_1", ["overlap", "ev1"])))
+  process.receive(delivery_subject, 0) |> should.be_error()
+  sinal.detach(att1) |> should.equal(Ok(Nil))
 }
 
 pub fn public_id_replacement_after_detach_test() {

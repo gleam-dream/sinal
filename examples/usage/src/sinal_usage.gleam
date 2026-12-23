@@ -9,6 +9,7 @@ import usage/correlation_ids
 import usage/forwarding
 import usage/handlers
 import usage/observe
+import usage/owned
 import usage/records
 import usage/scopes
 import usage/spans
@@ -16,6 +17,8 @@ import usage/spans
 pub fn main() -> Nil {
   io.println("observe")
   observe.run()
+  io.println("owned")
+  owned.run()
   io.println("records")
   records.run()
   io.println("handlers")

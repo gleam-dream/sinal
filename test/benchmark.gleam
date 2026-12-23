@@ -26,6 +26,45 @@ fn loop_n(n: Int, action: fn(Int) -> Nil) -> Nil {
   }
 }
 
+/// Runs `warmup` untimed iterations, then returns the nanoseconds that
+/// `samples` iterations take.
+fn measure(warmup: Int, samples: Int, action: fn(Int) -> Nil) -> Int {
+  loop_n(warmup, action)
+  let start_t = monotonic_nanos()
+  loop_n(samples, action)
+  monotonic_nanos() - start_t
+}
+
+fn print_samples(title: String, warmup: Int, samples: Int) -> Nil {
+  io.println(title)
+  io.println(
+    "   Samples:    "
+    <> int.to_string(samples)
+    <> " iterations (warmup: "
+    <> int.to_string(warmup)
+    <> ")",
+  )
+}
+
+fn bench_throughput(
+  title: String,
+  warmup: Int,
+  samples: Int,
+  action: fn(Int) -> Nil,
+) -> Nil {
+  let total_nanos = measure(warmup, samples, action)
+  // Division by zero is zero in Gleam.
+  let ops_per_sec = { samples * 1_000_000_000 } / total_nanos
+  print_samples(title, warmup, samples)
+  io.println(
+    "   Total time: " <> int.to_string(total_nanos / 1_000_000) <> " ms",
+  )
+  io.println(
+    "   Latency:    " <> int.to_string(total_nanos / samples) <> " ns/op",
+  )
+  io.println("   Throughput: " <> int.to_string(ops_per_sec) <> " ops/sec\n")
+}
+
 pub fn main() {
   let otp = get_otp_release()
   io.println(
@@ -57,76 +96,26 @@ pub fn main() {
 fn bench_zero_handler() {
   let val_field = fields.field("value", dynamic.int, decode.int)
   let ev = sinal.event(["bench", "zero_handler"], val_field, fields.empty())
-
-  let warmup = 10_000
-  let samples = 50_000
-
-  loop_n(warmup, fn(i) { sinal.emit(ev, i, Nil) })
-
-  let start_t = monotonic_nanos()
-  loop_n(samples, fn(i) { sinal.emit(ev, i, Nil) })
-  let end_t = monotonic_nanos()
-
-  let total_nanos = end_t - start_t
-  let ns_per_op = total_nanos / samples
-  let ops_per_sec = case total_nanos > 0 {
-    True -> { samples * 1_000_000_000 } / total_nanos
-    False -> 0
-  }
-
-  io.println("1. Zero-handler emission (sinal.emit with no attached handlers):")
-  io.println(
-    "   Samples:    "
-    <> int.to_string(samples)
-    <> " iterations (warmup: "
-    <> int.to_string(warmup)
-    <> ")",
+  bench_throughput(
+    "1. Zero-handler emission (sinal.emit with no attached handlers):",
+    10_000,
+    50_000,
+    fn(i) { sinal.emit(ev, i, Nil) },
   )
-  io.println(
-    "   Total time: " <> int.to_string(total_nanos / 1_000_000) <> " ms",
-  )
-  io.println("   Latency:    " <> int.to_string(ns_per_op) <> " ns/op")
-  io.println("   Throughput: " <> int.to_string(ops_per_sec) <> " ops/sec\n")
 }
 
 fn bench_single_handler() {
   let val_field = fields.field("value", dynamic.int, decode.int)
   let ev = sinal.event(["bench", "single_handler"], val_field, fields.empty())
   let att = sinal.observe(ev, fn(_val: Int, _meta) { Nil })
-
-  let warmup = 10_000
-  let samples = 50_000
-
-  loop_n(warmup, fn(i) { sinal.emit(ev, i, Nil) })
-
-  let start_t = monotonic_nanos()
-  loop_n(samples, fn(i) { sinal.emit(ev, i, Nil) })
-  let end_t = monotonic_nanos()
-
-  let total_nanos = end_t - start_t
-  let ns_per_op = total_nanos / samples
-  let ops_per_sec = case total_nanos > 0 {
-    True -> { samples * 1_000_000_000 } / total_nanos
-    False -> 0
-  }
-
-  let _ = sinal.detach(att)
-
-  io.println(
+  bench_throughput(
     "2. Synchronous emission with 1 typed handler (sinal.emit + decode):",
+    10_000,
+    50_000,
+    fn(i) { sinal.emit(ev, i, Nil) },
   )
-  io.println(
-    "   Samples:    "
-    <> int.to_string(samples)
-    <> " iterations (warmup: "
-    <> int.to_string(warmup)
-    <> ")",
-  )
-  io.println(
-    "   Total time: " <> int.to_string(total_nanos / 1_000_000) <> " ms",
-  )
-  io.println("   Latency:    " <> int.to_string(ns_per_op) <> " ns/op")
-  io.println("   Throughput: " <> int.to_string(ops_per_sec) <> " ops/sec\n")
+  let _ = sinal.detach(att)
+  Nil
 }
 
 fn bench_codec() {
@@ -135,46 +124,16 @@ fn bench_codec() {
     use active <- fields.include(fields.bool("active"), get: fn(p) { p.1 })
     fields.success(#(user_id, active))
   }
-
-  let warmup = 10_000
-  let samples = 50_000
-
-  loop_n(warmup, fn(i) {
-    let encoded = fields.encode(pair_codec, #(i, True))
-    let assert Ok(_) = fields.decode(pair_codec, encoded)
-    Nil
-  })
-
-  let start_t = monotonic_nanos()
-  loop_n(samples, fn(i) {
-    let encoded = fields.encode(pair_codec, #(i, True))
-    let assert Ok(_) = fields.decode(pair_codec, encoded)
-    Nil
-  })
-  let end_t = monotonic_nanos()
-
-  let total_nanos = end_t - start_t
-  let ns_per_op = total_nanos / samples
-  let ops_per_sec = case total_nanos > 0 {
-    True -> { samples * 1_000_000_000 } / total_nanos
-    False -> 0
-  }
-
-  io.println(
+  bench_throughput(
     "3. Pure typed field encoding + decoding (fields.encode + decode):",
+    10_000,
+    50_000,
+    fn(i) {
+      let encoded = fields.encode(pair_codec, #(i, True))
+      let assert Ok(_) = fields.decode(pair_codec, encoded)
+      Nil
+    },
   )
-  io.println(
-    "   Samples:    "
-    <> int.to_string(samples)
-    <> " iterations (warmup: "
-    <> int.to_string(warmup)
-    <> ")",
-  )
-  io.println(
-    "   Total time: " <> int.to_string(total_nanos / 1_000_000) <> " ms",
-  )
-  io.println("   Latency:    " <> int.to_string(ns_per_op) <> " ns/op")
-  io.println("   Throughput: " <> int.to_string(ops_per_sec) <> " ops/sec\n")
 }
 
 pub type BenchSpanMeta {
@@ -195,48 +154,18 @@ fn bench_span() {
       stop_measurements: fields.empty(),
       stop_metadata: op_field,
     )
-
-  let warmup = 5000
-  let samples = 20_000
-
-  loop_n(warmup, fn(_) {
-    let _ =
-      span.run(sp, BenchSpanMeta("query"), fn() {
-        span.Completion(Ok(1), Nil, BenchSpanMeta("query_done"))
-      })
-    Nil
-  })
-
-  let start_t = monotonic_nanos()
-  loop_n(samples, fn(_) {
-    let _ =
-      span.run(sp, BenchSpanMeta("query"), fn() {
-        span.Completion(Ok(1), Nil, BenchSpanMeta("query_done"))
-      })
-    Nil
-  })
-  let end_t = monotonic_nanos()
-
-  let total_nanos = end_t - start_t
-  let ns_per_op = total_nanos / samples
-  let ops_per_sec = case total_nanos > 0 {
-    True -> { samples * 1_000_000_000 } / total_nanos
-    False -> 0
-  }
-
-  io.println("4. Native span execution (span.run with start + stop events):")
-  io.println(
-    "   Samples:    "
-    <> int.to_string(samples)
-    <> " iterations (warmup: "
-    <> int.to_string(warmup)
-    <> ")",
+  bench_throughput(
+    "4. Native span execution (span.run with start + stop events):",
+    5000,
+    20_000,
+    fn(_) {
+      let _ =
+        span.run(sp, BenchSpanMeta("query"), fn() {
+          span.Completion(Ok(1), Nil, BenchSpanMeta("query_done"))
+        })
+      Nil
+    },
   )
-  io.println(
-    "   Total time: " <> int.to_string(total_nanos / 1_000_000) <> " ms",
-  )
-  io.println("   Latency:    " <> int.to_string(ns_per_op) <> " ns/op")
-  io.println("   Throughput: " <> int.to_string(ops_per_sec) <> " ops/sec\n")
 }
 
 fn bench_unrouted() {
@@ -246,33 +175,21 @@ fn bench_unrouted() {
       fields.int("value"),
       fields.empty(),
     )
-
   let warmup = 10_000
   let samples = 50_000
-
-  loop_n(warmup, fn(i) { sinal.emit(ev, i, Nil) })
-
-  let start_t = monotonic_nanos()
-  loop_n(samples, fn(i) { sinal.emit(ev, i, Nil) })
-  let no_routes_nanos = monotonic_nanos() - start_t
+  let emit = fn(i) { sinal.emit(ev, i, Nil) }
+  let no_routes_nanos = measure(warmup, samples, emit)
 
   // A route on another prefix makes every emit scan the route list.
   let other = forwarder.new(process.new_name("bench_other_forwarder"))
   forwarder.route(["bench_other"], other)
-  let routed_start = monotonic_nanos()
-  loop_n(samples, fn(i) { sinal.emit(ev, i, Nil) })
-  let other_route_nanos = monotonic_nanos() - routed_start
+  let other_route_nanos = measure(0, samples, emit)
   forwarder.unroute(["bench_other"])
 
-  io.println(
+  print_samples(
     "5. Route lookup (sinal.emit, three-segment name, no handlers, not routed):",
-  )
-  io.println(
-    "   Samples:    "
-    <> int.to_string(samples)
-    <> " iterations (warmup: "
-    <> int.to_string(warmup)
-    <> ")",
+    warmup,
+    samples,
   )
   io.println(
     "   Latency:    "
@@ -302,26 +219,15 @@ fn bench_unlisted_enum() {
 
   let warmup = 10_000
   let samples = 20_000
+  let listed_nanos =
+    measure(warmup, samples, fn(_) { sinal.emit(ev, Nil, BenchListed) })
+  let unlisted_nanos =
+    measure(0, samples, fn(_) { sinal.emit(ev, Nil, BenchUnlisted) })
 
-  loop_n(warmup, fn(_) { sinal.emit(ev, Nil, BenchListed) })
-
-  let start_t = monotonic_nanos()
-  loop_n(samples, fn(_) { sinal.emit(ev, Nil, BenchListed) })
-  let listed_nanos = monotonic_nanos() - start_t
-
-  let unlisted_start = monotonic_nanos()
-  loop_n(samples, fn(_) { sinal.emit(ev, Nil, BenchUnlisted) })
-  let unlisted_nanos = monotonic_nanos() - unlisted_start
-
-  io.println(
+  print_samples(
     "6. Diagnostic path (sinal.emit of an enum value, no handlers, default logger):",
-  )
-  io.println(
-    "   Samples:    "
-    <> int.to_string(samples)
-    <> " iterations (warmup: "
-    <> int.to_string(warmup)
-    <> ")",
+    warmup,
+    samples,
   )
   io.println(
     "   Latency:    "
@@ -345,10 +251,7 @@ fn emit_native(name: List(atom.Atom)) -> Nil
 fn concurrent_emits(emit: fn() -> Nil, duration_ms: Int) -> #(Int, Int)
 
 fn time_loop(samples: Int, action: fn(Int) -> Nil) -> Int {
-  loop_n(samples / 5, action)
-  let start_t = monotonic_nanos()
-  loop_n(samples, action)
-  { monotonic_nanos() - start_t } / samples
+  measure(samples / 5, samples, action) / samples
 }
 
 // Emission to K typed no-op subscribers of one event, beside K raw native
