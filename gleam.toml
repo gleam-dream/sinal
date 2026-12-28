@@ -1,5 +1,5 @@
 name = "sinal"
-version = "0.3.1"
+version = "0.3.2"
 target = "erlang"
 gleam = ">= 1.18.0"
 licenses = ["Apache-2.0"]
